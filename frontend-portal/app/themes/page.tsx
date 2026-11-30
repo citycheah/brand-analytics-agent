@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -12,6 +12,9 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Scatter,
   ScatterChart,
@@ -22,18 +25,18 @@ import {
 } from "recharts";
 import { usePortal } from "@/context/PortalContext";
 import {
+  aggregateSosSovTrends,
   buildDecisionBrief,
   formatCompactNumber,
   formatCurrency,
-  matchesBrandOrSubBrand,
+  pairFatigueWithYoutubeSignal,
 } from "@/lib/analytics";
 import { getPortalThemes, getPortalVelocity } from "@/lib/api";
 import {
   BRAND_CATALOG,
   BRAND_LIST,
-  COUNTRY_LIST,
-  type BrandFilterValue,
-  type CountryName,
+  DATE_PRESET_MAP,
+  type BrandId,
   type PortalThemesResponse,
   type ScatterPointItem,
   type VelocityBreakoutItem,
@@ -63,10 +66,11 @@ function ScatterTooltip({
   );
 }
 
+type TableScope = "all" | "mine" | "competitors";
+
 export default function ThemesPage() {
-  const { myBrandId, navigate, theme, auditVersion } = usePortal();
-  const [country, setCountry] = useState<CountryName>("Germany");
-  const [brandFilter, setBrandFilter] = useState<BrandFilterValue>("all");
+  const { myBrandId, country, datePreset, navigate, theme, auditVersion } =
+    usePortal();
   const [themesData, setThemesData] = useState<PortalThemesResponse | null>(
     null
   );
@@ -74,13 +78,22 @@ export default function ThemesPage() {
   const [activeThemeHighlight, setActiveThemeHighlight] = useState<
     string | null
   >(null);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [chartView, setChartView] = useState<
+    "snapshot" | "monthly" | "quarterly"
+  >("snapshot");
+  const [trendMetric, setTrendMetric] = useState<"sos" | "sov">("sos");
+  const [wearoutScope, setWearoutScope] = useState<TableScope>("all");
+  const [youtubeScope, setYoutubeScope] = useState<TableScope>("all");
+  const [jaccardOpen, setJaccardOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chartsReady, setChartsReady] = useState(false);
   const [exportedTable, setExportedTable] = useState<
     "sos" | "wearout" | "youtube" | null
   >(null);
+
+  const latestRequestRef = useRef(0);
+  const activePeriod = DATE_PRESET_MAP[datePreset] ?? DATE_PRESET_MAP.all;
 
   useEffect(() => {
     setChartsReady(true);
@@ -94,23 +107,28 @@ export default function ThemesPage() {
   };
 
   useEffect(() => {
-    let active = true;
+    const reqId = ++latestRequestRef.current;
     setLoading(true);
     setErrorMsg(null);
     Promise.all([
-      getPortalThemes({ country, brand_id: brandFilter }),
-      getPortalVelocity({ top_k: 20, brand_id: brandFilter }).catch(() => ({
+      getPortalThemes({
+        country,
+        brand_id: "all",
+        start_month: activePeriod.startMonth,
+        end_month: activePeriod.endMonth,
+      }),
+      getPortalVelocity({ top_k: 50, brand_id: "all" }).catch(() => ({
         breakout_queue: [] as VelocityBreakoutItem[],
       })),
     ])
       .then(([tRes, vRes]) => {
-        if (!active) return;
+        if (reqId !== latestRequestRef.current) return;
         setThemesData(tRes);
         setBreakouts(vRes.breakout_queue);
         setLoading(false);
       })
       .catch((err: unknown) => {
-        if (!active) return;
+        if (reqId !== latestRequestRef.current) return;
         setErrorMsg(
           err instanceof Error
             ? err.message
@@ -119,18 +137,85 @@ export default function ThemesPage() {
         setLoading(false);
       });
     return () => {
-      active = false;
+      latestRequestRef.current += 1;
     };
-  }, [country, brandFilter, auditVersion]);
+  }, [country, datePreset, activePeriod.startMonth, activePeriod.endMonth, auditVersion]);
 
   const decisionBrief = useMemo(() => {
     if (!themesData) return [];
-    return buildDecisionBrief(themesData, myBrandId, brandFilter, breakouts);
-  }, [themesData, myBrandId, brandFilter, breakouts]);
+    return buildDecisionBrief(themesData, myBrandId, "all", breakouts);
+  }, [themesData, myBrandId, breakouts]);
+
+  const trendChartData = useMemo(() => {
+    if (!themesData || chartView === "snapshot") return [];
+    return aggregateSosSovTrends(
+      themesData.sos_sov.monthly_series ?? [],
+      chartView === "quarterly" ? "quarterly" : "monthly"
+    );
+  }, [themesData, chartView]);
+
+  const youtubeByBrand = useMemo(() => {
+    const summary = new Map<BrandId, { count: number; peakVelocity: number }>();
+    for (const v of breakouts) {
+      if (v.brand_id === "Unverified / Other") continue;
+      const entry = summary.get(v.brand_id) ?? { count: 0, peakVelocity: 0 };
+      if (v.predicted_breakout) entry.count += 1;
+      entry.peakVelocity = Math.max(entry.peakVelocity, v.velocity_multiplier);
+      summary.set(v.brand_id, entry);
+    }
+    return summary;
+  }, [breakouts]);
+
+  const scopedFatigueAlerts = useMemo(() => {
+    const alerts = themesData?.themes_and_fatigue.fatigue_alerts ?? [];
+    if (wearoutScope === "mine") {
+      return alerts.filter((f) => f.brand_id === myBrandId);
+    }
+    if (wearoutScope === "competitors") {
+      return alerts.filter((f) => f.brand_id !== myBrandId);
+    }
+    return alerts;
+  }, [themesData, wearoutScope, myBrandId]);
 
   const filteredBreakouts = useMemo(() => {
-    return breakouts.filter((v) => matchesBrandOrSubBrand(v, brandFilter));
-  }, [breakouts, brandFilter]);
+    if (youtubeScope === "mine") {
+      return breakouts.filter((v) => v.brand_id === myBrandId);
+    }
+    if (youtubeScope === "competitors") {
+      return breakouts.filter((v) => v.brand_id !== myBrandId);
+    }
+    return breakouts;
+  }, [breakouts, youtubeScope, myBrandId]);
+
+  const crowdingGuidance = useMemo(() => {
+    if (!themesData) return null;
+    const hhi = themesData.themes_and_fatigue.category_hhi;
+    const conc = themesData.themes_and_fatigue.hhi_concentration;
+    const myOverlaps = themesData.themes_and_fatigue.jaccard_overlaps
+      .filter((j) => j.brand_a === myBrandId || j.brand_b === myBrandId)
+      .sort((a, b) => b.jaccard_index - a.jaccard_index);
+    const topOverlap = myOverlaps[0];
+    const lookalikeId = topOverlap
+      ? topOverlap.brand_a === myBrandId
+        ? topOverlap.brand_b
+        : topOverlap.brand_a
+      : null;
+    const lookalikeName = lookalikeId
+      ? (BRAND_CATALOG[lookalikeId]?.name ?? lookalikeId)
+      : "closest rival";
+    const myName = BRAND_CATALOG[myBrandId].name;
+    const advice =
+      conc === "Highly Concentrated" || conc === "Moderately Concentrated"
+        ? `Category spend is ${conc.toLowerCase()} (HHI ${hhi.toFixed(0)}). Differentiate ${myName} via bespoke cabin or motorsport themes instead of bidding head-on in saturated shared clusters.`
+        : `Category spend is competitive (HHI ${hhi.toFixed(0)}). Pair shared category visibility with ${myName}-exclusive themes to preserve margin.`;
+    return {
+      hhi,
+      conc,
+      lookalikeName,
+      topOverlap,
+      advice,
+    };
+  }, [themesData, myBrandId]);
 
   const scatterByTheme = useMemo(() => {
     if (!themesData) return [];
@@ -199,9 +284,8 @@ export default function ThemesPage() {
   };
 
   const handleExportWearout = () => {
-    if (!themesData || themesData.themes_and_fatigue.fatigue_alerts.length === 0)
-      return;
-    const rows = themesData.themes_and_fatigue.fatigue_alerts.map((r) => ({
+    if (!themesData || scopedFatigueAlerts.length === 0) return;
+    const rows = scopedFatigueAlerts.map((r) => ({
       Market: themesData.sos_sov.country_name,
       "Asset ID": r.asset_id,
       "Short ID": `#${r.short_asset_id}`,
@@ -217,7 +301,7 @@ export default function ThemesPage() {
       Status: r.status,
     }));
     downloadObjectsAsCsv(
-      `creative-wearout-queue-${slugify(themesData.sos_sov.country_name)}-${brandFilter}.csv`,
+      `creative-wearout-queue-${slugify(themesData.sos_sov.country_name)}-${wearoutScope}.csv`,
       rows
     );
     flashExported("wearout");
@@ -231,14 +315,15 @@ export default function ThemesPage() {
       Channel: r.channel_name,
       Title: r.title,
       Theme: r.theme_label,
-      Market: r.country,
+      Format: r.video_format ?? "Long-Form Video",
+      Scope: r.country,
       "7d Views": r.views_7d,
       "Velocity Multiplier": r.velocity_multiplier.toFixed(1),
       "Breakout Probability (%)": Math.round(r.breakout_probability * 100),
       "Published Days Ago": r.published_days_ago,
       "Predicted Breakout": r.predicted_breakout,
     }));
-    downloadObjectsAsCsv(`youtube-breakout-alerts-${brandFilter}.csv`, rows);
+    downloadObjectsAsCsv(`youtube-breakout-alerts-${youtubeScope}.csv`, rows);
     flashExported("youtube");
   };
 
@@ -247,65 +332,28 @@ export default function ThemesPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header & Filter Bar */}
+      {/* Header & Active Global Context Summary */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
             Market Share & Creative Themes
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            EU automotive Share of Spend vs. Share of Voice, UMAP creative
-            clusters, wearout queue, and YouTube breakouts.
+            {country} Automotive Share of Spend vs. Share of Voice, UMAP creative
+            clusters, wearout queue, and EU-Wide YouTube breakouts.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Market selector */}
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="themes-market-select"
-              className="text-xs font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
-            >
-              Market
-            </label>
-            <select
-              id="themes-market-select"
-              value={country}
-              onChange={(e) => setCountry(e.target.value as CountryName)}
-              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
-            >
-              {COUNTRY_LIST.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Brand Filter */}
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="themes-brand-select"
-              className="text-xs font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
-            >
-              Brand Filter
-            </label>
-            <select
-              id="themes-brand-select"
-              value={brandFilter}
-              onChange={(e) =>
-                setBrandFilter(e.target.value as BrandFilterValue)
-              }
-              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
-            >
-              <option value="all">All EU Auto Brands</option>
-              {BRAND_LIST.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.id === myBrandId ? "My Brand" : "Competitor"})
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 font-medium text-zinc-800 dark:text-zinc-200">
+            Market: {country}
+          </span>
+          <span className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 font-medium text-zinc-800 dark:text-zinc-200">
+            Period: {activePeriod.label}
+          </span>
+          <span className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/50 px-2.5 py-1 font-medium text-blue-800 dark:text-blue-300">
+            1st-Party: {BRAND_CATALOG[myBrandId].name}
+          </span>
         </div>
       </div>
 
@@ -372,12 +420,34 @@ export default function ThemesPage() {
       {themesData && (
         <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Share of Spend (SOS) vs. Share of Voice (SOV) —{" "}
-                {themesData.sos_sov.country_name}
-              </h3>
-              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono tabular-nums">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Share of Spend (SOS) vs. Share of Voice (SOV) —{" "}
+                  {themesData.sos_sov.country_name}
+                </h3>
+                {themesData.sos_sov.date_window?.start_month && (
+                  <span className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                    {themesData.sos_sov.date_window.start_month} to{" "}
+                    {themesData.sos_sov.date_window.end_month} (
+                    {themesData.sos_sov.date_window.month_count}m)
+                  </span>
+                )}
+                {themesData.sos_sov.co_mention_summary && (
+                  <span
+                    className="rounded-md border border-blue-200 dark:border-blue-900/60 bg-blue-50 dark:bg-blue-950/50 px-2 py-0.5 text-[11px] font-medium text-blue-800 dark:text-blue-300"
+                    title="Co-branded multi-OEM ad occurrences split equally (1/K) so category totals sum cleanly to 100%"
+                  >
+                    1/K Co-Mention Attribution (100% Sum) ·{" "}
+                    {
+                      themesData.sos_sov.co_mention_summary
+                        .co_mention_occurrences
+                    }{" "}
+                    multi-brand ads
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
                 Total Spend{" "}
                 {formatCurrency(themesData.sos_sov.total_spend_usd, true)} ·{" "}
                 {formatCompactNumber(themesData.sos_sov.total_impressions)}{" "}
@@ -405,7 +475,7 @@ export default function ThemesPage() {
               </button>
               <button
                 type="button"
-                onClick={() => navigate("/mmm")}
+                onClick={() => navigate("/mmm?scenario=close_sov_gap")}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 transition-colors whitespace-nowrap shrink-0"
               >
                 <span>Plan Budget</span>
@@ -415,77 +485,197 @@ export default function ThemesPage() {
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-            <div className="xl:col-span-5 space-y-2">
-              <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 rounded-xs bg-zinc-600 dark:bg-zinc-400"
-                    aria-hidden="true"
-                  />
-                  <span>Share of Spend (SOS)</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 rounded-xs bg-blue-600"
-                    aria-hidden="true"
-                  />
-                  <span>Share of Voice (SOV)</span>
-                </span>
+            <div className="xl:col-span-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="SOS and SOV Chart View"
+                  className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-0.5 text-[11px]"
+                >
+                  {(
+                    [
+                      ["snapshot", "Snapshot Bar"],
+                      ["monthly", "Monthly Trend"],
+                      ["quarterly", "Quarterly Trend"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={chartView === id}
+                      onClick={() => setChartView(id)}
+                      className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                        chartView === id
+                          ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                          : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {chartView !== "snapshot" && (
+                  <div
+                    role="group"
+                    aria-label="Trend Metric"
+                    className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={trendMetric === "sos"}
+                      onClick={() => setTrendMetric("sos")}
+                      className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                        trendMetric === "sos"
+                          ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                          : "text-zinc-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      SOS %
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={trendMetric === "sov"}
+                      onClick={() => setTrendMetric("sov")}
+                      className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                        trendMetric === "sov"
+                          ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                          : "text-zinc-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      SOV %
+                    </button>
+                  </div>
+                )}
               </div>
+
+              {chartView === "snapshot" && (
+                <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 rounded-xs bg-zinc-600 dark:bg-zinc-400"
+                      aria-hidden="true"
+                    />
+                    <span>Share of Spend (SOS)</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 rounded-xs bg-blue-600"
+                      aria-hidden="true"
+                    />
+                    <span>Share of Voice (SOV)</span>
+                  </span>
+                </div>
+              )}
+
               <div className="h-[240px] w-full">
                 {chartsReady ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={themesData.sos_sov.brands}
-                      margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
-                    >
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        stroke={gridStroke}
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="brand_name"
-                        tick={{ fill: tickFill, fontSize: 12 }}
-                        axisLine={{ stroke: gridStroke }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        unit="%"
-                        tick={{ fill: tickFill, fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor:
-                            theme === "dark" ? "#18181b" : "#ffffff",
-                          borderColor:
-                            theme === "dark" ? "#3f3f46" : "#e4e4e7",
-                          borderRadius: "8px",
-                          fontSize: "12px",
-                        }}
-                        formatter={(val: unknown, name: unknown) => [
-                          `${Number(val).toFixed(1)}%`,
-                          String(name),
-                        ]}
-                      />
-                      <Bar
-                        dataKey="sos_pct"
-                        name="Share of Spend (%)"
-                        fill={theme === "dark" ? "#a1a1aa" : "#52525b"}
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={28}
-                      />
-                      <Bar
-                        dataKey="sov_pct"
-                        name="Share of Voice (%)"
-                        fill="#2563eb"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={28}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  chartView === "snapshot" ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={themesData.sos_sov.brands}
+                        margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
+                      >
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          stroke={gridStroke}
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="brand_name"
+                          tick={{ fill: tickFill, fontSize: 12 }}
+                          axisLine={{ stroke: gridStroke }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          unit="%"
+                          tick={{ fill: tickFill, fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor:
+                              theme === "dark" ? "#18181b" : "#ffffff",
+                            borderColor:
+                              theme === "dark" ? "#3f3f46" : "#e4e4e7",
+                            borderRadius: "8px",
+                            fontSize: "12px",
+                          }}
+                          formatter={(val: unknown, name: unknown) => [
+                            `${Number(val).toFixed(1)}%`,
+                            String(name),
+                          ]}
+                        />
+                        <Bar
+                          dataKey="sos_pct"
+                          name="Share of Spend (%)"
+                          fill={theme === "dark" ? "#a1a1aa" : "#52525b"}
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={28}
+                        />
+                        <Bar
+                          dataKey="sov_pct"
+                          name="Share of Voice (%)"
+                          fill="#2563eb"
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={28}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart
+                        data={trendChartData}
+                        margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
+                      >
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          stroke={gridStroke}
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: tickFill, fontSize: 11 }}
+                          axisLine={{ stroke: gridStroke }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          unit="%"
+                          tick={{ fill: tickFill, fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor:
+                              theme === "dark" ? "#18181b" : "#ffffff",
+                            borderColor:
+                              theme === "dark" ? "#3f3f46" : "#e4e4e7",
+                            borderRadius: "8px",
+                            fontSize: "12px",
+                          }}
+                          formatter={(val: unknown, name: unknown) => [
+                            `${Number(val).toFixed(1)}%`,
+                            String(name),
+                          ]}
+                        />
+                        <Legend wrapperStyle={{ fontSize: "11px" }} />
+                        {BRAND_LIST.map((b) => (
+                          <Line
+                            key={b.id}
+                            type="monotone"
+                            dataKey={`${b.id}_${trendMetric}`}
+                            name={`${b.shortName} ${trendMetric.toUpperCase()}`}
+                            stroke={b.color}
+                            strokeWidth={b.id === myBrandId ? 2.5 : 1.75}
+                            dot={chartView === "quarterly"}
+                            isAnimationActive={false}
+                          />
+                        ))}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  )
                 ) : (
                   <div className="h-full w-full rounded-lg bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
                 )}
@@ -496,22 +686,34 @@ export default function ThemesPage() {
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                    <th className="py-2 pr-3 font-medium">Brand</th>
-                    <th className="py-2 px-3 font-medium text-right">
+                    <th scope="col" className="py-2 pr-3 font-medium">
+                      Brand
+                    </th>
+                    <th scope="col" className="py-2 px-2.5 font-medium text-right">
                       Ad Spend
                     </th>
-                    <th className="py-2 px-3 font-medium text-right">SOS %</th>
-                    <th className="py-2 px-3 font-medium text-right">SOV %</th>
-                    <th className="py-2 px-3 font-medium text-right">
+                    <th scope="col" className="py-2 px-2.5 font-medium text-right">
+                      SOS %
+                    </th>
+                    <th scope="col" className="py-2 px-2.5 font-medium text-right">
+                      SOV %
+                    </th>
+                    <th scope="col" className="py-2 px-2.5 font-medium text-right">
                       SOV − SOS
                     </th>
-                    <th className="py-2 pl-3 font-medium text-right">Action</th>
+                    <th scope="col" className="py-2 px-2.5 font-medium text-right">
+                      Organic YT (EU-Wide)
+                    </th>
+                    <th scope="col" className="py-2 pl-2.5 font-medium text-right">
+                      Action
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
                   {themesData.sos_sov.brands.map((row) => {
                     const isMine = row.brand_id === myBrandId;
                     const gapPositive = row.efficiency_gap_pp >= 0;
+                    const yt = youtubeByBrand.get(row.brand_id);
                     return (
                       <tr
                         key={row.brand_id}
@@ -531,17 +733,17 @@ export default function ThemesPage() {
                             </span>
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
                           {formatCurrency(row.spend_usd, true)}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
                           {row.sos_pct.toFixed(1)}%
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
                           {row.sov_pct.toFixed(1)}%
                         </td>
                         <td
-                          className={`py-2.5 px-3 text-right font-mono tabular-nums font-medium ${
+                          className={`py-2.5 px-2.5 text-right font-mono tabular-nums font-medium ${
                             gapPositive
                               ? "text-emerald-700 dark:text-emerald-400"
                               : "text-rose-700 dark:text-rose-400"
@@ -550,11 +752,24 @@ export default function ThemesPage() {
                           {gapPositive ? "+" : ""}
                           {row.efficiency_gap_pp.toFixed(1)} pp
                         </td>
-                        <td className="py-2.5 pl-3 text-right">
+                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          {yt && yt.count > 0 ? (
+                            <span className="text-amber-700 dark:text-amber-400">
+                              {yt.count} breakouts · {yt.peakVelocity.toFixed(1)}x
+                            </span>
+                          ) : (
+                            <span className="text-zinc-400 dark:text-zinc-500">
+                              0 breakouts
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-2.5 text-right">
                           {isMine ? (
                             <button
                               type="button"
-                              onClick={() => navigate("/mmm")}
+                              onClick={() =>
+                                navigate("/mmm?scenario=close_sov_gap")
+                              }
                               className="font-medium text-zinc-900 hover:underline dark:text-zinc-100 whitespace-nowrap"
                             >
                               Plan Budget →
@@ -636,6 +851,97 @@ export default function ThemesPage() {
             })}
           </div>
 
+          {/* Visible Messaging Crowding & Differentiation Guidance (#14) */}
+          {crowdingGuidance && (
+            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/80 dark:bg-zinc-950/50 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      Messaging Crowding & Differentiation Guidance
+                    </span>
+                    <span className="rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:text-zinc-300">
+                      HHI {crowdingGuidance.hhi.toFixed(0)} (
+                      {crowdingGuidance.conc})
+                    </span>
+                    {crowdingGuidance.topOverlap && (
+                      <span className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                        Closest lookalike: {crowdingGuidance.lookalikeName} (
+                        {Math.round(
+                          crowdingGuidance.topOverlap.jaccard_index * 100
+                        )}
+                        % theme overlap)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-400">
+                    {crowdingGuidance.advice}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={jaccardOpen}
+                  aria-controls="jaccard-matrix-panel"
+                  onClick={() => setJaccardOpen((o) => !o)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800 whitespace-nowrap"
+                >
+                  <span>
+                    {jaccardOpen ? "Hide Jaccard Matrix" : "Show Jaccard Matrix"}
+                  </span>
+                  {jaccardOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+
+              {jaccardOpen && (
+                <div
+                  id="jaccard-matrix-panel"
+                  className="pt-2 border-t border-zinc-200 dark:border-zinc-800 overflow-x-auto"
+                >
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
+                        <th scope="col" className="py-1.5 pr-3 font-medium">
+                          Brand Pair
+                        </th>
+                        <th
+                          scope="col"
+                          className="py-1.5 px-3 font-medium text-right"
+                        >
+                          Jaccard
+                        </th>
+                        <th scope="col" className="py-1.5 pl-3 font-medium">
+                          Shared Themes
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                      {themesData.themes_and_fatigue.jaccard_overlaps.map(
+                        (j) => (
+                          <tr key={`${j.brand_a}-${j.brand_b}`}>
+                            <td className="py-1.5 pr-3 font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                              {BRAND_CATALOG[j.brand_a]?.name ?? j.brand_a} ×{" "}
+                              {BRAND_CATALOG[j.brand_b]?.name ?? j.brand_b}
+                            </td>
+                            <td className="py-1.5 px-3 text-right font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                              {j.jaccard_index.toFixed(2)}
+                            </td>
+                            <td className="py-1.5 pl-3 text-zinc-500 dark:text-zinc-400">
+                              {j.shared_themes.join(" · ") || "None"}
+                            </td>
+                          </tr>
+                        )
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="h-[310px] w-full">
             {chartsReady ? (
               <ResponsiveContainer width="100%" height="100%">
@@ -692,28 +998,51 @@ export default function ThemesPage() {
       {/* Full-Width Creative Wearout & Refresh Queue */}
       {themesData && (
         <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 overflow-hidden">
-          <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                 Creative Wearout & Refresh Queue
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Ranked by weekly impression decay and wearout score. Jump
-                directly into creative review to inspect hooks or apply HITL
-                overrides.
+                Ranked by weekly impression decay and wearout score, paired with
+                EU-Wide organic YouTube refresh signals.
               </p>
             </div>
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <div
+                role="group"
+                aria-label="Wearout Queue Brand Scope"
+                className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-0.5 text-[11px]"
+              >
+                {(
+                  [
+                    ["all", "All Brands"],
+                    ["mine", "My Brand"],
+                    ["competitors", "Competitors"],
+                  ] as const
+                ).map(([scope, label]) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    aria-pressed={wearoutScope === scope}
+                    onClick={() => setWearoutScope(scope)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                      wearoutScope === scope
+                        ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                        : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-                {themesData.themes_and_fatigue.fatigue_alerts.length} ads in
-                queue
+                {scopedFatigueAlerts.length} ads
               </span>
               <button
                 type="button"
                 onClick={handleExportWearout}
-                disabled={
-                  themesData.themes_and_fatigue.fatigue_alerts.length === 0
-                }
+                disabled={scopedFatigueAlerts.length === 0}
                 aria-label="Download CSV for Creative Wearout Queue"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
               >
@@ -733,34 +1062,53 @@ export default function ThemesPage() {
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 text-zinc-500 dark:text-zinc-400">
-                  <th className="py-2.5 px-4 font-medium">Asset</th>
-                  <th className="py-2.5 px-3 font-medium">Brand</th>
-                  <th className="py-2.5 px-3 font-medium">Channel</th>
-                  <th className="py-2.5 px-3 font-medium">Theme</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Weeks</th>
-                  <th className="py-2.5 px-3 font-medium text-right">
+                  <th scope="col" className="py-2.5 px-4 font-medium">
+                    Asset
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium">
+                    Brand
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium">
+                    Channel
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium">
+                    Theme
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium text-right">
+                    Weeks
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium text-right">
                     Peak → Recent / wk
                   </th>
-                  <th className="py-2.5 px-3 font-medium text-right">Decay</th>
-                  <th className="py-2.5 px-3 font-medium text-right">
+                  <th scope="col" className="py-2.5 px-3 font-medium text-right">
+                    Decay
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium text-right">
                     Wearout
                   </th>
-                  <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Action</th>
+                  <th scope="col" className="py-2.5 px-3 font-medium">
+                    Status
+                  </th>
+                  <th scope="col" className="py-2.5 px-3 font-medium">
+                    Refresh / Counter Signal
+                  </th>
+                  <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                    Action
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                {themesData.themes_and_fatigue.fatigue_alerts.length === 0 ? (
+                {scopedFatigueAlerts.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={11}
                       className="py-8 text-center text-zinc-500 dark:text-zinc-400"
                     >
-                      No fatigued creatives match the current brand filter.
+                      No fatigued creatives match the current scope filter.
                     </td>
                   </tr>
                 ) : (
-                  themesData.themes_and_fatigue.fatigue_alerts.map((row) => {
+                  scopedFatigueAlerts.slice(0, 20).map((row) => {
                     const statusStyle =
                       row.status === "critical"
                         ? "text-rose-700 bg-rose-50 border-rose-200 dark:text-rose-300 dark:bg-rose-950/50 dark:border-rose-900/60"
@@ -773,10 +1121,15 @@ export default function ThemesPage() {
                         : row.status === "warning"
                           ? "Warning"
                           : "Healthy";
+                    const bridge = pairFatigueWithYoutubeSignal(
+                      row,
+                      breakouts,
+                      myBrandId
+                    );
 
                     return (
                       <tr
-                        key={`${row.asset_id}-${row.channel}`}
+                        key={`${row.asset_id}-${row.brand_id}-${row.channel}`}
                         className="hover:bg-zinc-50 dark:hover:bg-zinc-900/50"
                       >
                         <td className="py-2.5 px-4 font-mono tabular-nums text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
@@ -788,7 +1141,7 @@ export default function ThemesPage() {
                         <td className="py-2.5 px-3 text-zinc-600 dark:text-zinc-400 whitespace-nowrap">
                           {row.channel}
                         </td>
-                        <td className="py-2.5 px-3 text-zinc-700 dark:text-zinc-300 max-w-[220px] truncate">
+                        <td className="py-2.5 px-3 text-zinc-700 dark:text-zinc-300 max-w-[200px] truncate">
                           {row.theme_label}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
@@ -810,6 +1163,16 @@ export default function ThemesPage() {
                           >
                             {statusLabel}
                           </span>
+                        </td>
+                        <td className="py-2.5 px-3 max-w-[210px]">
+                          <button
+                            type="button"
+                            onClick={() => navigate(bridge.targetPath)}
+                            title={bridge.subLabel}
+                            className="text-left text-[11px] font-medium text-blue-700 hover:underline dark:text-blue-400 truncate block max-w-full"
+                          >
+                            {bridge.label}
+                          </button>
                         </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
                           <button
@@ -839,19 +1202,46 @@ export default function ThemesPage() {
         id="youtube-momentum"
         className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 overflow-hidden"
       >
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Organic YouTube Breakout Alerts
+              Organic YouTube Breakout Alerts (EU-Wide)
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Includes OEM sub-brand channels (BMW M, BMW i, Mercedes-AMG,
-              Mercedes-EQ, Audi Sport, Porsche Motorsport).
+              Mapped to canonical creative themes across OEM & sub-brand channels
+              (BMW M, BMW i, Mercedes-AMG, Audi Sport, Porsche Motorsport).
             </p>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div
+              role="group"
+              aria-label="YouTube Breakouts Brand Scope"
+              className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-0.5 text-[11px]"
+            >
+              {(
+                [
+                  ["all", "All Brands"],
+                  ["mine", "My Brand"],
+                  ["competitors", "Competitors"],
+                ] as const
+              ).map(([scope, label]) => (
+                <button
+                  key={scope}
+                  type="button"
+                  aria-pressed={youtubeScope === scope}
+                  onClick={() => setYoutubeScope(scope)}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                    youtubeScope === scope
+                      ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                      : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-              {filteredBreakouts.length} matching signals
+              {filteredBreakouts.length} signals
             </span>
             <button
               type="button"
@@ -869,6 +1259,14 @@ export default function ThemesPage() {
                 {exportedTable === "youtube" ? "Exported" : "Download CSV"}
               </span>
             </button>
+            <button
+              type="button"
+              onClick={() => navigate("/mmm?scenario=amplify_youtube")}
+              className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-200 transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Amplify in MMM</span>
+              <ArrowRight className="h-3 w-3" />
+            </button>
           </div>
         </div>
 
@@ -876,17 +1274,29 @@ export default function ThemesPage() {
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 text-zinc-500 dark:text-zinc-400">
-                <th className="py-2.5 px-4 font-medium">Sub-Brand / Channel</th>
-                <th className="py-2.5 px-3 font-medium">Video Title</th>
-                <th className="py-2.5 px-3 font-medium">Format</th>
-                <th className="py-2.5 px-3 font-medium text-right">
+                <th scope="col" className="py-2.5 px-4 font-medium">
+                  Sub-Brand / Channel
+                </th>
+                <th scope="col" className="py-2.5 px-3 font-medium">
+                  Video Title
+                </th>
+                <th scope="col" className="py-2.5 px-3 font-medium">
+                  Theme
+                </th>
+                <th scope="col" className="py-2.5 px-3 font-medium">
+                  Format
+                </th>
+                <th scope="col" className="py-2.5 px-3 font-medium text-right">
                   30d Avg Views
                 </th>
-                <th className="py-2.5 px-3 font-medium text-right">
+                <th scope="col" className="py-2.5 px-3 font-medium text-right">
                   Signal / Thresh
                 </th>
-                <th className="py-2.5 px-4 font-medium text-right">
+                <th scope="col" className="py-2.5 px-3 font-medium text-right">
                   Breakout Prob.
+                </th>
+                <th scope="col" className="py-2.5 px-4 font-medium text-right">
+                  Action
                 </th>
               </tr>
             </thead>
@@ -894,133 +1304,73 @@ export default function ThemesPage() {
               {filteredBreakouts.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={8}
                     className="py-8 text-center text-zinc-500 dark:text-zinc-400"
                   >
-                    No YouTube breakout signals for the selected brand filter.
+                    No YouTube breakout signals for the selected scope.
                   </td>
                 </tr>
               ) : (
-                filteredBreakouts.map((vid) => (
-                  <tr
-                    key={vid.video_id}
-                    className="hover:bg-zinc-50 dark:hover:bg-zinc-900/50"
-                  >
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      <div className="font-medium text-zinc-900 dark:text-zinc-100">
-                        {vid.sub_brand_label}
-                      </div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {vid.channel_name}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-zinc-800 dark:text-zinc-200 max-w-[340px]">
-                      <div className="truncate font-medium">{vid.title}</div>
-                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                        {vid.country} · Published {vid.published_days_ago}d ago
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
-                      {vid.theme_label}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
-                      {formatCompactNumber(vid.views_7d)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-amber-700 dark:text-amber-400">
-                      {vid.velocity_multiplier.toFixed(1)}x
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {Math.round(vid.breakout_probability * 100)}%
-                    </td>
-                  </tr>
-                ))
+                filteredBreakouts.map((vid) => {
+                  const isMine = vid.brand_id === myBrandId;
+                  const targetUrl = isMine
+                    ? `/creatives?brand_id=${myBrandId}&fatigue_status=at_risk`
+                    : vid.brand_id !== "Unverified / Other"
+                      ? `/creatives?brand_id=${vid.brand_id}`
+                      : "/creatives";
+                  return (
+                    <tr
+                      key={vid.video_id}
+                      className="hover:bg-zinc-50 dark:hover:bg-zinc-900/50"
+                    >
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                          {vid.sub_brand_label}
+                        </div>
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {vid.channel_name}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-zinc-800 dark:text-zinc-200 max-w-[300px]">
+                        <div className="truncate font-medium">{vid.title}</div>
+                        <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {vid.country} · Published {vid.published_days_ago}d ago
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-zinc-700 dark:text-zinc-300 max-w-[200px] truncate">
+                        {vid.theme_label}
+                      </td>
+                      <td className="py-2.5 px-3 text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
+                        {vid.video_format ?? "Long-Form Video"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                        {formatCompactNumber(vid.views_7d)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-amber-700 dark:text-amber-400">
+                        {vid.velocity_multiplier.toFixed(1)}x
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {Math.round(vid.breakout_probability * 100)}%
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => navigate(targetUrl)}
+                          className="font-medium text-zinc-900 hover:underline dark:text-zinc-100"
+                        >
+                          {isMine
+                            ? "Refresh Fatigued Ads →"
+                            : "Inspect Rival Ads →"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </section>
-
-      {/* Collapsible Technical Diagnostics Accordion */}
-      {themesData && (
-        <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 overflow-hidden">
-          <button
-            type="button"
-            aria-expanded={diagnosticsOpen}
-            onClick={() => setDiagnosticsOpen((o) => !o)}
-            className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-zinc-50 dark:hover:bg-zinc-900/80 transition-colors"
-          >
-            <div>
-              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Technical Diagnostics
-              </span>
-              <span className="ml-3 text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
-                Category HHI: {themesData.themes_and_fatigue.category_hhi} (
-                {themesData.themes_and_fatigue.hhi_concentration}) · Pairwise
-                Jaccard Overlap
-              </span>
-            </div>
-            {diagnosticsOpen ? (
-              <ChevronUp className="h-4 w-4 text-zinc-500" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-zinc-500" />
-            )}
-          </button>
-
-          {diagnosticsOpen && (
-            <div className="px-5 py-4 border-t border-zinc-200 dark:border-zinc-800 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div className="lg:col-span-4 space-y-2">
-                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                  Herfindahl-Hirschman Index (Category HHI)
-                </div>
-                <div className="text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                  {themesData.themes_and_fatigue.category_hhi}
-                </div>
-                <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                  {themesData.themes_and_fatigue.hhi_concentration}
-                </div>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed">
-                  HHI above 2,500 signals high spend concentration among the top
-                  two OEMs in {themesData.sos_sov.country_name}; whitespace
-                  differentiation outperforms head-on spend escalation.
-                </p>
-              </div>
-
-              <div className="lg:col-span-8 overflow-x-auto">
-                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400 mb-2">
-                  Jaccard Theme Overlap (Pairwise Brand Similarity)
-                </div>
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                      <th className="py-1.5 pr-3 font-medium">Brand Pair</th>
-                      <th className="py-1.5 px-3 font-medium text-right">
-                        Jaccard
-                      </th>
-                      <th className="py-1.5 pl-3 font-medium">Shared Themes</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                    {themesData.themes_and_fatigue.jaccard_overlaps.map((j) => (
-                      <tr key={`${j.brand_a}-${j.brand_b}`}>
-                        <td className="py-2 pr-3 font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                          {BRAND_CATALOG[j.brand_a]?.name ?? j.brand_a} ×{" "}
-                          {BRAND_CATALOG[j.brand_b]?.name ?? j.brand_b}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                          {j.jaccard_index.toFixed(2)}
-                        </td>
-                        <td className="py-2 pl-3 text-zinc-500 dark:text-zinc-400">
-                          {j.shared_themes.join(" · ") || "None"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
     </div>
   );
 }

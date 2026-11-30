@@ -10,14 +10,26 @@ import React, {
   useState,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { streamCopilotQuery } from "@/lib/api";
-import { BRAND_CATALOG, type BrandId, type ChatMessage } from "@/lib/types";
+import { streamCopilotQuery, toBackendBrand } from "@/lib/api";
+import {
+  BRAND_CATALOG,
+  DATE_PRESET_MAP,
+  type BrandId,
+  type ChatMessage,
+  type CountryName,
+  type DatePresetId,
+} from "@/lib/types";
 
 export type RoutePath = "/" | "/themes" | "/creatives" | "/mmm" | "/velocity";
 
 interface PortalContextValue {
   myBrandId: BrandId;
   setMyBrandId: (brand: BrandId) => void;
+  country: CountryName;
+  setCountry: (country: CountryName) => void;
+  datePreset: DatePresetId;
+  setDatePreset: (preset: DatePresetId) => void;
+  storageHydrated: boolean;
   theme: "light" | "dark";
   toggleTheme: () => void;
   sidebarCollapsed: boolean;
@@ -39,6 +51,8 @@ interface PortalContextValue {
 const PortalContext = createContext<PortalContextValue | null>(null);
 
 const STORAGE_MY_BRAND_KEY = "cis_my_brand_id";
+const STORAGE_COUNTRY_KEY = "cis_market_country";
+const STORAGE_DATE_PRESET_KEY = "cis_date_preset";
 const STORAGE_COLOR_SCHEME_KEY = "color-scheme";
 const STORAGE_SESSION_KEY = "cis_copilot_session_id_v1";
 const STORAGE_TURNS_KEY = "cis_copilot_turns_v1";
@@ -55,22 +69,31 @@ function isBrandId(val: unknown): val is BrandId {
   return val === "bmw" || val === "mercedes" || val === "audi" || val === "porsche";
 }
 
+function isCountryName(val: unknown): val is CountryName {
+  return val === "Germany" || val === "United Kingdom" || val === "France";
+}
+
+function isDatePresetId(val: unknown): val is DatePresetId {
+  return (
+    typeof val === "string" &&
+    Object.prototype.hasOwnProperty.call(DATE_PRESET_MAP, val)
+  );
+}
+
 function createPortalSessionId(): string {
   return `portal-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function createWelcomeMessage(brandId: BrandId): ChatMessage {
+function createWelcomeMessage(
+  brandId: BrandId,
+  country: CountryName = "Germany"
+): ChatMessage {
   const brand = BRAND_CATALOG[brandId].name;
   return {
     id: `welcome-${brandId}`,
     role: "assistant",
     createdAt: "2026-01-01T00:00:00.000Z",
-    content: `Ready for **${brand}** (1st-Party) EU Automotive intelligence across **Germany, United Kingdom, and France**. Ask about share-of-voice efficiency gaps, creative wearout decay, organic YouTube sub-brand breakouts, or Bayesian MMM budget reallocation — or launch a quick prompt below.`,
-    nextSteps: [
-      { label: "Explore Market Share & Themes", path: "/themes", step: 2 },
-      { label: `Review ${brand} Creatives`, path: `/creatives?brand_id=${brandId}`, step: 3 },
-      { label: `Open ${brand} Budget & ROI Planner`, path: "/mmm", step: 4 },
-    ],
+    content: `Ready for **${brand}** (1st-Party) **${country} Automotive** intelligence (plus EU-Wide organic YouTube momentum). Ask about share-of-voice efficiency gaps, creative wearout decay, or Bayesian MMM budget reallocation — or launch a quick prompt below.`,
   };
 }
 
@@ -97,13 +120,15 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   // Deterministic initial state for SSR/CSR hydration parity (#418-safe)
   const [myBrandId, setMyBrandIdState] = useState<BrandId>("bmw");
+  const [country, setCountryState] = useState<CountryName>("Germany");
+  const [datePreset, setDatePresetState] = useState<DatePresetId>("all");
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [auditVersion, setAuditVersion] = useState(0);
 
   const [sessionId, setSessionId] = useState<string>("portal-session");
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    createWelcomeMessage("bmw"),
+    createWelcomeMessage("bmw", "Germany"),
   ]);
   const [storageHydrated, setStorageHydrated] = useState(false);
 
@@ -115,16 +140,35 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const abortControllerRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef("portal-session");
   const myBrandRef = useRef<BrandId>("bmw");
+  const countryRef = useRef<CountryName>("Germany");
+  const datePresetRef = useRef<DatePresetId>("all");
+  const routePathRef = useRef<RoutePath>(routePath);
 
-  // Post-mount hydration of brand, theme, session ID, and chat history
+  useEffect(() => {
+    routePathRef.current = routePath;
+  }, [routePath]);
+
+  // Post-mount hydration of brand, market, period, theme, session ID, and chat history
   useEffect(() => {
     let hydratedBrand: BrandId = "bmw";
+    let hydratedCountry: CountryName = "Germany";
     try {
       const storedBrand = window.localStorage.getItem(STORAGE_MY_BRAND_KEY);
       if (isBrandId(storedBrand)) {
         hydratedBrand = storedBrand;
         myBrandRef.current = storedBrand;
         setMyBrandIdState(storedBrand);
+      }
+      const storedCountry = window.localStorage.getItem(STORAGE_COUNTRY_KEY);
+      if (isCountryName(storedCountry)) {
+        hydratedCountry = storedCountry;
+        countryRef.current = storedCountry;
+        setCountryState(storedCountry);
+      }
+      const storedPreset = window.localStorage.getItem(STORAGE_DATE_PRESET_KEY);
+      if (isDatePresetId(storedPreset)) {
+        datePresetRef.current = storedPreset;
+        setDatePresetState(storedPreset);
       }
     } catch {
       // Ignore storage access errors
@@ -170,6 +214,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       } else if (e.key === STORAGE_MY_BRAND_KEY && isBrandId(e.newValue)) {
         myBrandRef.current = e.newValue;
         setMyBrandIdState(e.newValue);
+      } else if (e.key === STORAGE_COUNTRY_KEY && isCountryName(e.newValue)) {
+        countryRef.current = e.newValue;
+        setCountryState(e.newValue);
+      } else if (e.key === STORAGE_DATE_PRESET_KEY && isDatePresetId(e.newValue)) {
+        datePresetRef.current = e.newValue;
+        setDatePresetState(e.newValue);
       }
     };
     window.addEventListener("storage", handleStorageSync);
@@ -215,13 +265,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
           );
           setMessages(sanitized);
         } else {
-          setMessages([createWelcomeMessage(hydratedBrand)]);
+          setMessages([createWelcomeMessage(hydratedBrand, hydratedCountry)]);
         }
       } else {
-        setMessages([createWelcomeMessage(hydratedBrand)]);
+        setMessages([createWelcomeMessage(hydratedBrand, hydratedCountry)]);
       }
     } catch {
-      setMessages([createWelcomeMessage(hydratedBrand)]);
+      setMessages([createWelcomeMessage(hydratedBrand, hydratedCountry)]);
     } finally {
       setStorageHydrated(true);
     }
@@ -251,10 +301,36 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     }
     setMessages((prev) => {
       if (prev.length === 1 && prev[0].id.startsWith("welcome-")) {
-        return [createWelcomeMessage(brand)];
+        return [createWelcomeMessage(brand, countryRef.current)];
       }
       return prev;
     });
+  }, []);
+
+  const setCountry = useCallback((nextCountry: CountryName) => {
+    countryRef.current = nextCountry;
+    setCountryState(nextCountry);
+    try {
+      window.localStorage.setItem(STORAGE_COUNTRY_KEY, nextCountry);
+    } catch {
+      // Ignore storage errors
+    }
+    setMessages((prev) => {
+      if (prev.length === 1 && prev[0].id.startsWith("welcome-")) {
+        return [createWelcomeMessage(myBrandRef.current, nextCountry)];
+      }
+      return prev;
+    });
+  }, []);
+
+  const setDatePreset = useCallback((nextPreset: DatePresetId) => {
+    datePresetRef.current = nextPreset;
+    setDatePresetState(nextPreset);
+    try {
+      window.localStorage.setItem(STORAGE_DATE_PRESET_KEY, nextPreset);
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -311,7 +387,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     const freshSid = createPortalSessionId();
     sessionIdRef.current = freshSid;
     setSessionId(freshSid);
-    const welcome = [createWelcomeMessage(myBrandRef.current)];
+    const welcome = [createWelcomeMessage(myBrandRef.current, countryRef.current)];
     setMessages(welcome);
     setStreamError(null);
     try {
@@ -328,6 +404,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
     inFlightRef.current = true;
     const activeBrand = myBrandRef.current;
+    const activeCountry = countryRef.current;
+    const activePreset = DATE_PRESET_MAP[datePresetRef.current] ?? DATE_PRESET_MAP.all;
+    const activeRoute = routePathRef.current;
     const activeSessionId = sessionIdRef.current;
     setStreamError(null);
     setIsStreaming(true);
@@ -354,11 +433,18 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     abortControllerRef.current = controller;
 
     try {
-      const { nextSteps } = await streamCopilotQuery({
+      await streamCopilotQuery({
         message: prompt,
         user_id: "portal-analyst",
         session_id: activeSessionId,
         my_brand_id: activeBrand,
+        portal_context: {
+          my_brand_id: toBackendBrand(activeBrand),
+          country: activeCountry,
+          start_month: activePreset.startMonth,
+          end_month: activePreset.endMonth,
+          active_route: activeRoute,
+        },
         signal: controller.signal,
         onChunk: (delta) => {
           setMessages((prev) =>
@@ -371,7 +457,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId ? { ...m, streaming: false, nextSteps } : m
+          m.id === assistantId ? { ...m, streaming: false } : m
         )
       );
     } catch (err) {
@@ -406,6 +492,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     () => ({
       myBrandId,
       setMyBrandId,
+      country,
+      setCountry,
+      datePreset,
+      setDatePreset,
+      storageHydrated,
       theme,
       toggleTheme,
       sidebarCollapsed,
@@ -426,6 +517,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     [
       myBrandId,
       setMyBrandId,
+      country,
+      setCountry,
+      datePreset,
+      setDatePreset,
+      storageHydrated,
       theme,
       toggleTheme,
       sidebarCollapsed,

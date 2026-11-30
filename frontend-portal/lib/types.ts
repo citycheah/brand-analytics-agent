@@ -4,6 +4,101 @@ export type BrandFilterValue = BrandId | 'all';
 
 export type CountryName = 'Germany' | 'United Kingdom' | 'France';
 
+export type DatePresetId = 'all' | '2026' | '2025' | '2024' | 'h2_2026' | 'q4_2026';
+
+export const DATE_PRESET_MAP: Record<
+  DatePresetId,
+  { label: string; startMonth?: string; endMonth?: string }
+> = {
+  all: { label: 'All (2024–2026)' },
+  '2026': { label: 'Full Year 2026', startMonth: '2026-01', endMonth: '2026-12' },
+  '2025': { label: 'Full Year 2025', startMonth: '2025-01', endMonth: '2025-12' },
+  '2024': { label: 'Full Year 2024', startMonth: '2024-01', endMonth: '2024-12' },
+  h2_2026: { label: 'H2 2026', startMonth: '2026-07', endMonth: '2026-12' },
+  q4_2026: { label: 'Q4 2026', startMonth: '2026-10', endMonth: '2026-12' },
+};
+
+export const DATE_PRESET_LIST: Array<{
+  id: DatePresetId;
+  label: string;
+  startMonth?: string;
+  endMonth?: string;
+}> = (Object.keys(DATE_PRESET_MAP) as DatePresetId[]).map((id) => ({
+  id,
+  ...DATE_PRESET_MAP[id],
+}));
+
+export type FatigueRiskFilter = 'all' | 'at_risk' | 'critical' | 'warning' | 'healthy';
+
+export type CtaBandFilter = 'all' | 'weak' | 'moderate' | 'strong';
+
+export type MmmScenarioId = 'close_sov_gap' | 'reallocate_fatigue' | 'amplify_youtube';
+
+export interface DateWindowSummary {
+  start_month: string | null;
+  end_month: string | null;
+  month_count: number;
+}
+
+export interface CoMentionSummary {
+  co_mention_occurrences: number;
+  total_occurrences: number;
+  co_mention_spend_usd: number;
+  co_mention_share_pct: number;
+  attribution_rule: string;
+}
+
+export interface MonthlySosSovPoint {
+  month_start: string;
+  brand_id: BrandId;
+  spend_usd: number;
+  impressions: number;
+  sos_pct: number;
+  sov_pct: number;
+}
+
+export interface BrandHighlightOverview {
+  brand_id: BrandId;
+  country_iso: string;
+  country_name: CountryName;
+  spend_usd: number;
+  impressions: number;
+  market_total_spend_usd: number;
+  market_total_impressions: number;
+  sos_pct: number;
+  sov_pct: number;
+  efficiency_gap_pp: number;
+  active_creatives: number;
+  verified_brand_assets: number;
+  total_brand_assets: number;
+  brand_audit_coverage_pct: number;
+  portfolio_verified_assets: number;
+  portfolio_total_assets: number;
+  portfolio_audit_coverage_pct: number;
+  fatigued_count: number;
+  wearout_spend_at_risk_usd: number;
+  youtube_breakouts_count: number;
+  top_breakout_velocity_x: number;
+  as_of_date: string;
+}
+
+export interface PortalStreamContextPayload {
+  my_brand_id: string;
+  country: CountryName;
+  start_month?: string;
+  end_month?: string;
+  active_route: string;
+}
+
+export interface MarketShareProjection {
+  baselineSosPct: number;
+  projectedSosPct: number;
+  sosDeltaPp: number;
+  baselineSovPct: number;
+  estimatedSovPct: number;
+  sovDeltaPp: number;
+}
+
 export type HookType =
   | 'offer_first'
   | 'product_demo'
@@ -99,6 +194,8 @@ export interface PortalOverviewResponse {
   youtube_breakouts_count: number;
   top_breakout_velocity_x: number;
   as_of_date: string;
+  brand_highlight?: BrandHighlightOverview;
+  date_window?: DateWindowSummary;
 }
 
 export interface BrandSosSov {
@@ -168,6 +265,9 @@ export interface PortalThemesResponse {
     total_impressions: number;
     audit_coverage_pct: number;
     brands: BrandSosSov[];
+    monthly_series?: MonthlySosSovPoint[];
+    date_window?: DateWindowSummary;
+    co_mention_summary?: CoMentionSummary;
   };
   themes_and_fatigue: {
     category_hhi: number;
@@ -344,7 +444,8 @@ export interface VelocityBreakoutItem {
   brand_id: BrandId | 'Unverified / Other';
   sub_brand_label: string;
   theme_label: string;
-  country: CountryName;
+  video_format?: 'YouTube Shorts' | 'Long-Form Video';
+  country: CountryName | 'EU-Wide';
   views_7d: number;
   velocity_multiplier: number;
   breakout_probability: number;

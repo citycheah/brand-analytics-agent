@@ -6,7 +6,11 @@ import { ArrowRight, RotateCcw, Send, Square } from "lucide-react";
 import { usePortal, type RoutePath } from "@/context/PortalContext";
 import { formatCompactNumber, formatCurrency } from "@/lib/analytics";
 import { buildCopilotSuggestedPrompts, getPortalOverview } from "@/lib/api";
-import { BRAND_CATALOG, type PortalOverviewResponse } from "@/lib/types";
+import {
+  BRAND_CATALOG,
+  DATE_PRESET_MAP,
+  type PortalOverviewResponse,
+} from "@/lib/types";
 
 const WORKFLOW_STEPS: Array<{
   step: string;
@@ -113,7 +117,8 @@ function FormattedMessage({ content }: { content: string }) {
 export default function CopilotPage() {
   const {
     myBrandId,
-    navigate,
+    country,
+    datePreset,
     auditVersion,
     sessionId,
     messages,
@@ -128,16 +133,24 @@ export default function CopilotPage() {
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement | null>(null);
+  const latestRequestRef = useRef(0);
+
+  const activePeriod = DATE_PRESET_MAP[datePreset] ?? DATE_PRESET_MAP.all;
 
   useEffect(() => {
-    let active = true;
+    const reqId = ++latestRequestRef.current;
     setOverviewError(null);
-    getPortalOverview()
+    getPortalOverview({
+      country,
+      brand_id: myBrandId,
+      start_month: activePeriod.startMonth,
+      end_month: activePeriod.endMonth,
+    })
       .then((data) => {
-        if (active) setOverview(data);
+        if (reqId === latestRequestRef.current) setOverview(data);
       })
       .catch((err: unknown) => {
-        if (active) {
+        if (reqId === latestRequestRef.current) {
           setOverviewError(
             err instanceof Error
               ? err.message
@@ -146,16 +159,17 @@ export default function CopilotPage() {
         }
       });
     return () => {
-      active = false;
+      latestRequestRef.current += 1;
     };
-  }, [auditVersion]);
+  }, [myBrandId, country, datePreset, activePeriod.startMonth, activePeriod.endMonth, auditVersion]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [messages.length, isStreaming]);
 
   const brandName = BRAND_CATALOG[myBrandId].name;
-  const suggestedPrompts = buildCopilotSuggestedPrompts(myBrandId);
+  const bh = overview?.brand_highlight;
+  const suggestedPrompts = buildCopilotSuggestedPrompts(myBrandId, country);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,90 +191,94 @@ export default function CopilotPage() {
         </div>
       )}
 
-      {/* Top 4-KPI Snapshot Row */}
+      {/* Top 4-KPI 1st-Party Market-Scoped Snapshot Row */}
       <section
         aria-label="Executive KPI Snapshot"
         className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
       >
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
           <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-            Germany Ad Spend
+            {brandName} Share of Spend ({country})
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight text-zinc-900 dark:text-zinc-50">
-              {overview
-                ? formatCurrency(overview.germany_ad_spend_usd, true)
-                : "—"}
+              {bh ? `${bh.sos_pct.toFixed(1)}%` : "—"}
             </span>
-            <span className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-              {overview
-                ? `${formatCompactNumber(overview.germany_ad_spend_impressions)} impr.`
-                : ""}
+            <span className="text-xs font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+              {bh ? formatCurrency(bh.spend_usd, true) : ""}
             </span>
           </div>
-          <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-            4 EU OEMs · Tracked lakehouse
+          <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
+            {bh
+              ? `of ${formatCurrency(bh.market_total_spend_usd, true)} in ${country}`
+              : "Loading market spend"}
           </div>
         </div>
 
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
           <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-            Human-Verified Ad Accuracy
+            {brandName} Share of Voice ({country})
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight text-zinc-900 dark:text-zinc-50">
-              {overview
-                ? `${overview.human_verified_accuracy_pct.toFixed(1)}%`
-                : "—"}
+              {bh ? `${bh.sov_pct.toFixed(1)}%` : "—"}
             </span>
-            <span className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-              {overview
-                ? `${overview.audit_coverage_pct.toFixed(1)}% audited`
+            <span
+              className={`text-xs font-mono tabular-nums ${
+                bh && bh.efficiency_gap_pp < 0
+                  ? "text-rose-700 dark:text-rose-400"
+                  : "text-emerald-700 dark:text-emerald-400"
+              }`}
+            >
+              {bh
+                ? `${bh.efficiency_gap_pp >= 0 ? "+" : ""}${bh.efficiency_gap_pp.toFixed(1)} pp vs. SOS`
                 : ""}
             </span>
           </div>
           <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
-            {overview
-              ? `${overview.verified_assets} / ${overview.total_assets} assets verified`
+            {bh
+              ? `${formatCompactNumber(bh.impressions)} of ${formatCompactNumber(bh.market_total_impressions)} impr.`
+              : "Loading impressions"}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
+          <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+            {brandName} Active Creatives
+          </div>
+          <div className="mt-2 flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight text-zinc-900 dark:text-zinc-50">
+              {bh ? `${bh.active_creatives} / mo peak` : "—"}
+            </span>
+            <span className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {bh ? `${bh.portfolio_audit_coverage_pct.toFixed(1)}% audited` : ""}
+            </span>
+          </div>
+          <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
+            {bh
+              ? `${bh.verified_brand_assets} / ${bh.total_brand_assets} brand assets verified`
               : "Loading audit state"}
           </div>
         </div>
 
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
           <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-            Active Themes & Wearout
+            {brandName} Wearout & Momentum
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight text-zinc-900 dark:text-zinc-50">
-              {overview ? `${overview.active_themes_count} Themes` : "—"}
+              {bh ? `${bh.fatigued_count} Fatigued` : "—"}
             </span>
             <span className="text-xs font-mono tabular-nums text-rose-700 dark:text-rose-400">
-              {overview ? `${overview.wearout_alerts_count} fatigued` : ""}
-            </span>
-          </div>
-          <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
-            {overview
-              ? `${formatCurrency(overview.wearout_spend_at_risk_usd, true)}/wk spend at risk`
-              : "Loading wearout queue"}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
-          <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-            EU Auto YouTube Breakouts
-          </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold font-mono tabular-nums tracking-tight text-zinc-900 dark:text-zinc-50">
-              {overview ? `${overview.youtube_breakouts_count} Active` : "—"}
-            </span>
-            <span className="text-xs font-mono tabular-nums text-amber-700 dark:text-amber-400">
-              {overview
-                ? `Peak ${overview.top_breakout_velocity_x.toFixed(1)}x thresh.`
+              {bh
+                ? `${formatCurrency(bh.wearout_spend_at_risk_usd, true)}/wk at risk`
                 : ""}
             </span>
           </div>
-          <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-            OEM & sub-brand velocity signals
+          <div className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
+            {bh
+              ? `${bh.youtube_breakouts_count} EU-Wide YT breakouts (Peak ${bh.top_breakout_velocity_x.toFixed(1)}x)`
+              : "Loading wearout & velocity"}
           </div>
         </div>
       </section>
@@ -328,11 +346,11 @@ export default function CopilotPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-zinc-200 dark:border-zinc-800">
           <div>
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Executive Copilot · {brandName} (1st-Party Context)
+              Executive Copilot · {brandName} ({country} · {activePeriod.label})
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Grounded in EU Auto SOS/SOV, creative wearout, YouTube velocity, and
-              Germany Bayesian MMM.
+              Grounded in {country} Automotive SOS/SOV, creative wearout, EU-Wide
+              YouTube velocity, and {country} Bayesian MMM.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -395,26 +413,6 @@ export default function CopilotPage() {
                         Streaming response...
                       </div>
                     )}
-                    {!msg.streaming &&
-                      msg.nextSteps &&
-                      msg.nextSteps.length > 0 && (
-                        <div className="mt-3.5 pt-3 border-t border-zinc-200/80 dark:border-zinc-800 flex flex-wrap gap-2">
-                          {msg.nextSteps.map((link) => (
-                            <button
-                              key={link.path + link.label}
-                              type="button"
-                              onClick={() => navigate(link.path)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-800 hover:border-zinc-400 hover:bg-zinc-50 dark:text-zinc-200 dark:hover:border-zinc-500 dark:hover:bg-zinc-900 transition-colors whitespace-nowrap"
-                            >
-                              <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
-                                Step {link.step}
-                              </span>
-                              <span>{link.label}</span>
-                              <ArrowRight className="h-3 w-3 text-zinc-400" />
-                            </button>
-                          ))}
-                        </div>
-                      )}
                   </div>
                 )}
               </div>
@@ -465,7 +463,7 @@ export default function CopilotPage() {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={`Ask about ${brandName} share of voice, fatigued creatives, or Germany MMM lift...`}
+            placeholder={`Ask about ${brandName} ${country} share of voice, fatigued creatives, or budget reallocation...`}
             disabled={isStreaming}
             className="flex-1 h-10 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 disabled:opacity-60"
           />

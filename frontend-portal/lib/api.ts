@@ -4,12 +4,15 @@ import {
   CHANNEL_LABELS,
   type AuditSummary,
   type BrandFilterValue,
+  type BrandHighlightOverview,
   type BrandId,
   type BrandSosSov,
+  type CoMentionSummary,
   type CopilotNextStepLink,
   type CountryName,
   type CreativeItem,
   type CreativesResponse,
+  type DateWindowSummary,
   type FatigueAlertItem,
   type FinopsStageBreakdown,
   type HookType,
@@ -23,9 +26,11 @@ import {
   type MmmSimulationChannelRow,
   type MmmSimulationRequest,
   type MmmThemeAttributionRow,
+  type MonthlySosSovPoint,
   type OverridePayload,
   type OverrideResponse,
   type PortalOverviewResponse,
+  type PortalStreamContextPayload,
   type PortalThemesResponse,
   type PsiFeatureDriftItem,
   type ScatterPointItem,
@@ -171,6 +176,16 @@ export interface RawThemesResponse {
     total_impressions: number;
     audit_coverage_pct: number;
     brands: RawBrandSosSov[];
+    monthly_series?: Array<{
+      month_start: string;
+      brand_id: string;
+      spend_usd: number;
+      impressions: number;
+      sos_pct: number;
+      sov_pct: number;
+    }>;
+    date_window?: DateWindowSummary;
+    co_mention_summary?: CoMentionSummary;
   };
   themes_and_fatigue: {
     category_hhi: number;
@@ -242,6 +257,8 @@ export interface RawCreativeItem {
   wearout_score?: number | null;
   impression_decay_ratio?: number | null;
   is_fatigued?: boolean | null;
+  spend_usd?: number | null;
+  impressions?: number | null;
   has_human_override?: boolean | null;
   override_reviewer?: string | null;
   override_reason?: string | null;
@@ -387,6 +404,8 @@ export interface RawVelocityResponse {
 
 export interface RawPortalOverview {
   market_highlight: {
+    country_iso?: string;
+    country_name?: string;
     total_spend_usd: number;
     total_impressions: number;
     audit_coverage_pct: number;
@@ -394,10 +413,36 @@ export interface RawPortalOverview {
   theme_summary: {
     theme_count: number;
     fatigued_creative_count: number;
+    wearout_spend_at_risk_usd?: number;
   };
   velocity_highlight: {
     predicted_breakouts: number;
   };
+  brand_highlight?: {
+    brand_id: string;
+    country_iso: string;
+    country_name: string;
+    spend_usd: number;
+    impressions: number;
+    market_total_spend_usd: number;
+    market_total_impressions: number;
+    sos_pct: number;
+    sov_pct: number;
+    efficiency_gap_pp: number;
+    active_creatives: number;
+    verified_brand_assets: number;
+    total_brand_assets: number;
+    brand_audit_coverage_pct: number;
+    portfolio_verified_assets: number;
+    portfolio_total_assets: number;
+    portfolio_audit_coverage_pct: number;
+    fatigued_count: number;
+    wearout_spend_at_risk_usd: number;
+    youtube_breakouts_count: number;
+    top_breakout_velocity_x: number;
+    as_of_date: string;
+  };
+  date_window?: DateWindowSummary;
 }
 
 // ============================================================================
@@ -429,11 +474,56 @@ function prettifyConnector(raw: string | null | undefined): string {
   return raw ?? 'Lakehouse';
 }
 
-function normalizeCountry(raw: string | null | undefined): CountryName {
-  if (raw === 'United Kingdom' || raw === 'France' || raw === 'Germany') {
-    return raw;
+export function isoToCountryName(raw: string | null | undefined): CountryName {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'gb' || val === 'uk' || val === 'united kingdom') {
+    return 'United Kingdom';
+  }
+  if (val === 'fr' || val === 'france') {
+    return 'France';
   }
   return 'Germany';
+}
+
+function normalizeCountry(raw: string | null | undefined): CountryName {
+  return isoToCountryName(raw);
+}
+
+export function inferVideoThemeLabel(
+  title: string,
+  brandId: BrandId | 'Unverified / Other'
+): string {
+  const text = String(title ?? '');
+  if (/level\s*3|drive\s*pilot|adas|handover|safety/i.test(text)) {
+    return 'Autonomous & ADAS Safety Tech';
+  }
+  if (/apr|lease|financ|offer/i.test(text)) {
+    return '0% APR Flexible Lease Offer';
+  }
+  if (
+    /cockpit|idrive|cabin|craft|one man one engine|assembly|interior/i.test(text)
+  ) {
+    return brandId !== 'Unverified / Other'
+      ? `${BRAND_CATALOG[brandId].name} Bespoke Cabin Craftsmanship`
+      : 'Bespoke Cabin Craftsmanship';
+  }
+  if (
+    /nuerburgring|nurburgring|track|motorsport|amg|m5|rs\s|lmdh|dakar|eturb|wind-tunnel|suspension|ice track|gt\b/i.test(
+      text
+    )
+  ) {
+    return brandId !== 'Unverified / Other'
+      ? `${BRAND_CATALOG[brandId].name} Motorsport & Track Heritage`
+      : 'Motorsport & Track Heritage';
+  }
+  if (
+    /800v|charg|range|battery|ppe|e-tron|electric|hybrid|efficiency|thermal|ix3|cla|macan|a5/i.test(
+      text
+    )
+  ) {
+    return 'EV Range & Charging Infrastructure';
+  }
+  return 'EV Range & Charging Infrastructure';
 }
 
 function computeWeightedMean(
@@ -458,11 +548,60 @@ function computeWeightedMean(
 
 export function adaptOverviewResponse(
   ov: RawPortalOverview,
-  cr: RawCreativesResponse,
-  th: RawThemesResponse,
-  vel: RawVelocityResponse
+  cr?: RawCreativesResponse,
+  th?: RawThemesResponse,
+  vel?: RawVelocityResponse
 ): PortalOverviewResponse {
-  const alerts = th.themes_and_fatigue?.fatigue_alerts ?? [];
+  if (ov.brand_highlight) {
+    const rawBh = ov.brand_highlight;
+    const uiBrand = toUiBrandId(rawBh.brand_id);
+    const safeBrand: BrandId = uiBrand === 'Unverified / Other' ? 'bmw' : uiBrand;
+    const brandHighlight: BrandHighlightOverview = {
+      brand_id: safeBrand,
+      country_iso: rawBh.country_iso || 'DE',
+      country_name: isoToCountryName(rawBh.country_name || rawBh.country_iso),
+      spend_usd: Number(rawBh.spend_usd ?? 0),
+      impressions: Number(rawBh.impressions ?? 0),
+      market_total_spend_usd: Number(rawBh.market_total_spend_usd ?? 0),
+      market_total_impressions: Number(rawBh.market_total_impressions ?? 0),
+      sos_pct: Number(rawBh.sos_pct ?? 0),
+      sov_pct: Number(rawBh.sov_pct ?? 0),
+      efficiency_gap_pp: Number(rawBh.efficiency_gap_pp ?? 0),
+      active_creatives: Number(rawBh.active_creatives ?? 0),
+      verified_brand_assets: Number(rawBh.verified_brand_assets ?? 0),
+      total_brand_assets: Number(rawBh.total_brand_assets ?? 0),
+      brand_audit_coverage_pct: Number(rawBh.brand_audit_coverage_pct ?? 0),
+      portfolio_verified_assets: Number(rawBh.portfolio_verified_assets ?? 0),
+      portfolio_total_assets: Number(rawBh.portfolio_total_assets ?? 0),
+      portfolio_audit_coverage_pct: Number(rawBh.portfolio_audit_coverage_pct ?? 0),
+      fatigued_count: Number(rawBh.fatigued_count ?? 0),
+      wearout_spend_at_risk_usd: Number(rawBh.wearout_spend_at_risk_usd ?? 0),
+      youtube_breakouts_count: Number(rawBh.youtube_breakouts_count ?? 0),
+      top_breakout_velocity_x: Number(rawBh.top_breakout_velocity_x ?? 0),
+      as_of_date: rawBh.as_of_date || 'Live Lakehouse',
+    };
+
+    return {
+      germany_ad_spend_usd: ov.market_highlight?.total_spend_usd ?? 0,
+      germany_ad_spend_impressions: ov.market_highlight?.total_impressions ?? 0,
+      human_verified_accuracy_pct: brandHighlight.portfolio_audit_coverage_pct,
+      audit_coverage_pct: ov.market_highlight?.audit_coverage_pct ?? 0,
+      verified_assets: brandHighlight.portfolio_verified_assets,
+      total_assets: brandHighlight.portfolio_total_assets,
+      active_themes_count: ov.theme_summary?.theme_count ?? 0,
+      wearout_alerts_count: ov.theme_summary?.fatigued_creative_count ?? 0,
+      wearout_spend_at_risk_usd:
+        ov.theme_summary?.wearout_spend_at_risk_usd ??
+        brandHighlight.wearout_spend_at_risk_usd,
+      youtube_breakouts_count: ov.velocity_highlight?.predicted_breakouts ?? 0,
+      top_breakout_velocity_x: brandHighlight.top_breakout_velocity_x,
+      as_of_date: brandHighlight.as_of_date,
+      brand_highlight: brandHighlight,
+      date_window: ov.date_window,
+    };
+  }
+
+  const alerts = th?.themes_and_fatigue?.fatigue_alerts ?? [];
   const wearoutSpendAtRiskUsd = alerts
     .filter((f) => Boolean(f.is_fatigued))
     .reduce(
@@ -471,28 +610,30 @@ export function adaptOverviewResponse(
       0
     );
 
-  const queue = vel.breakout_queue ?? [];
+  const queue = vel?.breakout_queue ?? [];
   const topBreakoutVelocityX = queue.reduce((best, v) => {
     const thresh = Math.max(0.05, v.alert_threshold || 0.2136);
     const mult = Number((v.breakout_prob / thresh).toFixed(1));
     return Math.max(best, mult);
   }, 0);
 
-  const genAt = String(vel.drift_report?.generated_at_utc ?? '').slice(0, 10);
+  const genAt = String(vel?.drift_report?.generated_at_utc ?? '').slice(0, 10);
 
   return {
     germany_ad_spend_usd: ov.market_highlight?.total_spend_usd ?? 0,
     germany_ad_spend_impressions: ov.market_highlight?.total_impressions ?? 0,
     human_verified_accuracy_pct: ov.market_highlight?.audit_coverage_pct ?? 0,
     audit_coverage_pct: ov.market_highlight?.audit_coverage_pct ?? 0,
-    verified_assets: cr.audit_summary?.verified_assets ?? 0,
-    total_assets: cr.audit_summary?.total_assets ?? 0,
+    verified_assets: cr?.audit_summary?.verified_assets ?? 0,
+    total_assets: cr?.audit_summary?.total_assets ?? 0,
     active_themes_count: ov.theme_summary?.theme_count ?? 0,
     wearout_alerts_count: ov.theme_summary?.fatigued_creative_count ?? 0,
-    wearout_spend_at_risk_usd: wearoutSpendAtRiskUsd,
+    wearout_spend_at_risk_usd:
+      ov.theme_summary?.wearout_spend_at_risk_usd ?? wearoutSpendAtRiskUsd,
     youtube_breakouts_count: ov.velocity_highlight?.predicted_breakouts ?? 0,
     top_breakout_velocity_x: topBreakoutVelocityX,
     as_of_date: genAt || 'Live Lakehouse',
+    date_window: ov.date_window,
   };
 }
 
@@ -552,13 +693,17 @@ export function adaptThemesResponse(
   const wearoutsByTheme = new Map<string, number[]>();
 
   for (const f of raw.themes_and_fatigue?.fatigue_alerts ?? []) {
-    const uiBrand = toUiBrandId(f.focal_brand_id || f.brand_id);
+    const rawFocal =
+      f.focal_brand_id && !f.focal_brand_id.includes(',')
+        ? f.focal_brand_id
+        : f.brand_id;
+    const uiBrand = toUiBrandId(rawFocal);
     if (uiBrand === 'Unverified / Other') continue;
     const wearoutScore = normalizeWearoutPct(f.wearout_score);
     const themeLabel = f.theme_label || 'Unclustered';
     const decayPct = Number((((f.impression_decay_ratio ?? 1) - 1) * 100).toFixed(1));
     const status: FatigueAlertItem['status'] = f.is_fatigued
-      ? wearoutScore >= 70
+      ? wearoutScore >= 56
         ? 'critical'
         : 'warning'
       : 'healthy';
@@ -660,6 +805,20 @@ export function adaptThemesResponse(
       ? allFatigue
       : allFatigue.filter((f) => f.brand_id === brandFilter);
 
+  const monthlySeries: MonthlySosSovPoint[] = [];
+  for (const pt of raw.sos_sov?.monthly_series ?? []) {
+    const uiBrand = toUiBrandId(pt.brand_id);
+    if (uiBrand === 'Unverified / Other') continue;
+    monthlySeries.push({
+      month_start: String(pt.month_start ?? '').slice(0, 10),
+      brand_id: uiBrand,
+      spend_usd: Number(pt.spend_usd ?? 0),
+      impressions: Number(pt.impressions ?? 0),
+      sos_pct: Number(pt.sos_pct ?? 0),
+      sov_pct: Number(pt.sov_pct ?? 0),
+    });
+  }
+
   return {
     sos_sov: {
       country_iso: raw.sos_sov?.country_iso ?? 'DE',
@@ -668,6 +827,9 @@ export function adaptThemesResponse(
       total_impressions: raw.sos_sov?.total_impressions ?? 0,
       audit_coverage_pct: raw.sos_sov?.audit_coverage_pct ?? 0,
       brands,
+      monthly_series: monthlySeries,
+      date_window: raw.sos_sov?.date_window,
+      co_mention_summary: raw.sos_sov?.co_mention_summary,
     },
     themes_and_fatigue: {
       category_hhi: raw.themes_and_fatigue?.category_hhi ?? 0,
@@ -705,7 +867,7 @@ export function adaptCreativeItem(
       ? Number(((raw.impression_decay_ratio - 1) * 100).toFixed(1))
       : 0;
   const fatigueStatus: CreativeItem['fatigue_status'] = raw.is_fatigued
-    ? wearoutScore >= 70
+    ? wearoutScore >= 56
       ? 'critical'
       : 'warning'
     : 'healthy';
@@ -783,7 +945,7 @@ export function adaptCreativeItem(
     brand_name: brandName,
     category: raw.category || 'EU Automotive',
     channel: prettifyConnector(raw.source_connector),
-    country: raw.country_name || 'Germany',
+    country: raw.country_name || 'All Markets',
     media_type: normalizeMediaType(raw.media_type),
     aspect_ratio: raw.aspect_ratio || '16:9',
     theme_label: raw.theme_label || 'Unclustered',
@@ -796,8 +958,8 @@ export function adaptCreativeItem(
     decay_pct: decayPct,
     fatigue_status: fatigueStatus,
     whitespace_theme: raw.theme_scope === 'brand_exclusive_whitespace',
-    spend_usd: null,
-    impressions: null,
+    spend_usd: raw.spend_usd ?? null,
+    impressions: raw.impressions ?? null,
     confidence: raw.confidence ?? null,
     source_connector: raw.source_connector ?? null,
     is_verified: Boolean(raw.belongs_to_brand),
@@ -944,7 +1106,9 @@ export function adaptMmmResponse(raw: RawMmmResponse): MmmResponse {
   return {
     brand_id: brandId,
     brand_name: BRAND_CATALOG[brandId].name,
-    country: 'Germany',
+    country: isoToCountryName(
+      raw.requested_scope?.country_iso || raw.artifact_scope?.country_iso
+    ),
     panel_type: panelType,
     artifact_scope: raw.artifact_scope,
     is_spend_modeled: raw.is_spend_modeled,
@@ -988,14 +1152,16 @@ export function adaptVelocityResponse(raw: RawVelocityResponse): VelocityRespons
       ? Math.max(0, Math.round((Date.now() - parsedTs) / 86_400_000))
       : 0;
 
+    const title = v.title || v.video_id;
     return {
       video_id: v.video_id,
-      title: v.title || v.video_id,
+      title,
       channel_name: v.channel_title,
       brand_id: uiBrand,
       sub_brand_label: v.channel_title,
-      theme_label: v.is_short ? 'YouTube Shorts' : 'Long-Form Video',
-      country: 'Germany',
+      theme_label: inferVideoThemeLabel(title, uiBrand),
+      video_format: v.is_short ? 'YouTube Shorts' : 'Long-Form Video',
+      country: 'EU-Wide',
       views_7d: Math.round(v.channel_historical_avg_views_30d ?? 0),
       velocity_multiplier: Number((v.breakout_prob / threshold).toFixed(1)),
       breakout_probability: v.breakout_prob,
@@ -1119,24 +1285,36 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function getPortalOverview(): Promise<PortalOverviewResponse> {
-  const [ov, cr, th, vel] = await Promise.all([
-    fetchJson<RawPortalOverview>('/api/v1/portal/overview'),
-    fetchJson<RawCreativesResponse>('/api/v1/portal/creatives?limit=1'),
-    fetchJson<RawThemesResponse>('/api/v1/portal/themes?country=Germany'),
-    fetchJson<RawVelocityResponse>('/api/v1/portal/velocity?top_k=5'),
-  ]);
-  return adaptOverviewResponse(ov, cr, th, vel);
+export async function getPortalOverview(params?: {
+  country?: CountryName;
+  brand_id?: BrandId;
+  start_month?: string;
+  end_month?: string;
+}): Promise<PortalOverviewResponse> {
+  const qs = new URLSearchParams();
+  if (params?.country) qs.set('country', params.country);
+  if (params?.brand_id) qs.set('brand_id', toBackendBrand(params.brand_id));
+  if (params?.start_month) qs.set('start_month', params.start_month);
+  if (params?.end_month) qs.set('end_month', params.end_month);
+  const query = qs.toString();
+  const ov = await fetchJson<RawPortalOverview>(
+    `/api/v1/portal/overview${query ? `?${query}` : ''}`
+  );
+  return adaptOverviewResponse(ov);
 }
 
 export async function getPortalThemes(params: {
   country: CountryName;
   brand_id: BrandFilterValue;
+  start_month?: string;
+  end_month?: string;
 }): Promise<PortalThemesResponse> {
   const qs = new URLSearchParams({ country: params.country });
   if (params.brand_id && params.brand_id !== 'all') {
     qs.set('brand_id', toBackendBrand(params.brand_id));
   }
+  if (params.start_month) qs.set('start_month', params.start_month);
+  if (params.end_month) qs.set('end_month', params.end_month);
   const raw = await fetchJson<RawThemesResponse>(
     `/api/v1/portal/themes?${qs.toString()}`
   );
@@ -1147,6 +1325,7 @@ export async function getPortalCreatives(params: {
   asset_id?: string;
   brand_id?: BrandFilterValue | 'Unverified / Other';
   hook_type?: HookType | 'all';
+  country?: CountryName | 'all';
   only_overridden?: boolean;
   limit?: number;
 }): Promise<CreativesResponse> {
@@ -1163,10 +1342,13 @@ export async function getPortalCreatives(params: {
   if (params.hook_type && params.hook_type !== 'all') {
     qs.set('hook_type', params.hook_type);
   }
+  if (params.country && params.country !== 'all') {
+    qs.set('country', params.country);
+  }
   if (params.only_overridden) {
     qs.set('only_overridden', 'true');
   }
-  qs.set('limit', String(params.limit ?? 24));
+  qs.set('limit', String(params.limit ?? 100));
 
   const raw = await fetchJson<RawCreativesResponse>(
     `/api/v1/portal/creatives?${qs.toString()}`
@@ -1277,13 +1459,16 @@ export async function getPortalVelocity(params: {
 // Executive Copilot SSE Streaming & Deep-Link Helpers
 // ============================================================================
 
-export function buildCopilotSuggestedPrompts(myBrandId: BrandId): string[] {
+export function buildCopilotSuggestedPrompts(
+  myBrandId: BrandId,
+  country: CountryName = 'Germany'
+): string[] {
   const name = BRAND_CATALOG[myBrandId].name;
   return [
-    `Compare ${name} share of spend vs. share of voice against top German rivals, and surface uncontested themes.`,
-    `Audit ${name}'s highest-wearout Germany ads and recommend immediate opening hook fixes.`,
-    `If we hold Germany weekly budget flat for ${name}, how much conversion lift comes from shifting Display into YouTube & TikTok?`,
-    `Summarize this week's EU Auto YouTube breakouts for ${name} sub-brands and key competitors.`,
+    `Compare ${name} share of spend vs. share of voice against top ${country} rivals, and surface uncontested themes.`,
+    `Audit ${name}'s highest-wearout ${country} ads and recommend immediate opening hook fixes.`,
+    `If we hold ${country} weekly budget flat for ${name}, how much conversion lift comes from shifting Display into YouTube & TikTok?`,
+    `Summarize EU-Wide YouTube organic breakouts for ${name} sub-brands and key competitors alongside ${country} themes.`,
   ];
 }
 
@@ -1347,6 +1532,7 @@ export async function streamCopilotQuery(params: {
   user_id: string;
   session_id: string;
   my_brand_id: BrandId;
+  portal_context?: PortalStreamContextPayload;
   onChunk: (textDelta: string) => void;
   signal?: AbortSignal;
 }): Promise<{ nextSteps: CopilotNextStepLink[] }> {
@@ -1357,6 +1543,7 @@ export async function streamCopilotQuery(params: {
       message: params.message,
       user_id: params.user_id,
       session_id: params.session_id,
+      ...(params.portal_context ? { portal_context: params.portal_context } : {}),
     }),
     signal: params.signal,
   });

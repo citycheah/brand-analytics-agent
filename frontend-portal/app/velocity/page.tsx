@@ -15,7 +15,6 @@ import {
   YAxis,
 } from "recharts";
 import { usePortal } from "@/context/PortalContext";
-import { formatCompactNumber } from "@/lib/analytics";
 import { getPortalVelocity } from "@/lib/api";
 import type { VelocityResponse } from "@/lib/types";
 
@@ -512,69 +511,6 @@ export default function VelocityPage() {
           </div>
         </section>
       </div>
-
-      {/* YouTube Breakout Queue Summary Table */}
-      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 overflow-hidden">
-        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            YouTube Breakout Scoring Queue
-          </h3>
-          <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-            Top {data.breakout_queue.length} scored videos
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 text-zinc-500 dark:text-zinc-400">
-                <th className="py-2.5 px-4 font-medium">Sub-Brand</th>
-                <th className="py-2.5 px-3 font-medium">Title</th>
-                <th className="py-2.5 px-3 font-medium">Market</th>
-                <th className="py-2.5 px-3 font-medium text-right">
-                  30d Avg Views
-                </th>
-                <th className="py-2.5 px-3 font-medium text-right">
-                  Signal / Thresh
-                </th>
-                <th className="py-2.5 px-4 font-medium text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-              {data.breakout_queue.map((v) => (
-                <tr key={v.video_id}>
-                  <td className="py-2.5 px-4 font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                    {v.sub_brand_label}
-                  </td>
-                  <td className="py-2.5 px-3 text-zinc-700 dark:text-zinc-300 max-w-[340px] truncate">
-                    {v.title}
-                  </td>
-                  <td className="py-2.5 px-3 text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
-                    {v.country}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
-                    {formatCompactNumber(v.views_7d)}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-amber-700 dark:text-amber-400">
-                    {v.velocity_multiplier.toFixed(1)}x
-                  </td>
-                  <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                    <span
-                      className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${
-                        v.predicted_breakout
-                          ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
-                          : "border-zinc-200 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400"
-                      }`}
-                    >
-                      {v.predicted_breakout ? "Breakout" : "Monitoring"}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
     </div>
   );
 }

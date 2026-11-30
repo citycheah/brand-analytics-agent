@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import math
 import re
@@ -121,6 +122,79 @@ def _safe_country_iso(country: str | None) -> str:
     return normalize_country_iso(raw)
 
 
+def _month_bounds_to_dates(
+    start_month: str | None,
+    end_month: str | None,
+) -> tuple[str | None, str | None]:
+    """Expands `YYYY-MM` month bounds to inclusive `YYYY-MM-DD` dates while keeping full dates intact."""
+    start_clean = start_month.strip() if start_month and start_month.strip() else None
+    end_clean = end_month.strip() if end_month and end_month.strip() else None
+
+    start_date: str | None = None
+    if start_clean:
+        m_full = re.match(r"^(\d{4}-\d{2}-\d{2})", start_clean)
+        m_ym = re.match(r"^(\d{4}-\d{2})", start_clean)
+        if m_full:
+            start_date = m_full.group(1)
+        elif m_ym:
+            start_date = f"{m_ym.group(1)}-01"
+
+    end_date: str | None = None
+    if end_clean:
+        m_full = re.match(r"^(\d{4}-\d{2}-\d{2})", end_clean)
+        m_ym = re.match(r"^(\d{4}-\d{2})", end_clean)
+        if m_full:
+            end_date = m_full.group(1)
+        elif m_ym:
+            ym = m_ym.group(1)
+            year_num, month_num = int(ym[:4]), int(ym[5:7])
+            if 1 <= month_num <= 12:
+                last_day = calendar.monthrange(year_num, month_num)[1]
+                end_date = f"{year_num:04d}-{month_num:02d}-{last_day:02d}"
+            else:
+                end_date = f"{ym}-28"
+
+    return start_date, end_date
+
+
+def _compute_brand_asset_audit_counts(
+    lakehouse: Path,
+    canon_brand: str,
+) -> dict[str, int]:
+    """Computes brand-specific asset verification counts including comma-separated co-mentions."""
+    con = duckdb.connect(":memory:")
+    try:
+        themes_path = _resolve_themes_path(lakehouse)
+        view_name = register_live_dissection_view(
+            con,
+            assets_path=lakehouse / "silver" / "dim_creative_asset",
+            dissection_path=_resolve_dissection_path(lakehouse),
+            overrides_dir=lakehouse / "overrides",
+            themes_path=themes_path if themes_path.exists() else None,
+        )
+        row = con.execute(
+            f"""
+            SELECT
+                COUNT(DISTINCT asset_id) AS total_assets,
+                COUNT(DISTINCT CASE WHEN belongs_to_brand = TRUE THEN asset_id END) AS verified_assets
+            FROM {view_name}
+            WHERE list_contains(
+                string_split(
+                    COALESCE(NULLIF(matched_brand_id, ''), NULLIF(evaluated_brand_id, ''), brand_id_raw),
+                    ','
+                ),
+                ?
+            )
+            """,
+            [canon_brand],
+        ).fetchone()
+    finally:
+        con.close()
+    total = int(row[0] or 0) if row else 0
+    verified = int(row[1] or 0) if row else 0
+    return {"total_assets": total, "verified_assets": verified}
+
+
 def _compute_audit_coverage_by_brand(lakehouse: Path) -> dict[str, dict[str, Any]]:
     con = duckdb.connect(":memory:")
     try:
@@ -172,14 +246,23 @@ def query_federated_sos_sov(
     Args:
         brand_ids: Optional list of brand names to filter (e.g. ["BMW", "Mercedes-Benz"]).
         country: Target country name or ISO code (default: "Germany").
-        start_month: Optional inclusive ISO date/month start filter (e.g. "2025-01-01").
-        end_month: Optional inclusive ISO date/month end filter (e.g. "2026-12-31").
+        start_month: Optional inclusive ISO date/month start filter (e.g. "2025-01" or "2025-01-01").
+        end_month: Optional inclusive ISO date/month end filter (e.g. "2026-12" or "2026-12-31").
 
     Returns:
-        Dict with brand totals, monthly trend series, `audit_coverage_pct`, and modeled-spend disclosures.
+        Dict with brand totals, monthly trend series, `date_window`, `co_mention_summary`,
+        `audit_coverage_pct`, and modeled-spend disclosures.
     """
     lakehouse = get_lakehouse_root()
     country_iso = _safe_country_iso(country)
+    start_date, end_date = _month_bounds_to_dates(start_month, end_month)
+    empty_co_mention = {
+        "co_mention_occurrences": 0,
+        "total_occurrences": 0,
+        "co_mention_spend_usd": 0.0,
+        "co_mention_share_pct": 0.0,
+        "attribution_rule": "1/K equal split",
+    }
     gold_df = read_parquet_table(lakehouse / "gold" / "gold_brand_monthly", table_name="gold_brand_monthly")
     if gold_df.empty:
         return {
@@ -191,20 +274,30 @@ def query_federated_sos_sov(
             "brands": [],
             "monthly_series": [],
             "audit_coverage_pct": 0.0,
+            "date_window": {
+                "start_month": start_date[:7] if start_date else None,
+                "end_month": end_date[:7] if end_date else None,
+                "month_count": 0,
+            },
+            "co_mention_summary": empty_co_mention,
         }
 
-    canon_brands = {canonicalize_brand_id(b) for b in brand_ids} if brand_ids else None
+    canon_brands = (
+        {canonicalize_brand_id(b) or b.strip() for b in brand_ids if b and b.strip()}
+        if brand_ids
+        else None
+    )
     con = duckdb.connect(":memory:")
     try:
         con.register("gold_brand_monthly_tbl", gold_df)
         clauses = ["country_iso = ?"]
         params: list[Any] = [country_iso]
-        if start_month:
+        if start_date:
             clauses.append("CAST(month_start AS VARCHAR) >= ?")
-            params.append(start_month[:10])
-        if end_month:
+            params.append(start_date)
+        if end_date:
             clauses.append("CAST(month_start AS VARCHAR) <= ?")
-            params.append(end_month[:10])
+            params.append(end_date)
         if canon_brands:
             placeholders = ", ".join(["?"] * len(canon_brands))
             clauses.append(f"brand_id IN ({placeholders})")
@@ -276,6 +369,63 @@ def query_federated_sos_sov(
         if brands_out
         else 0.0
     )
+
+    months = (
+        sorted({str(m)[:7] for m in monthly_df["month_start"].tolist() if m is not None and str(m)})
+        if not monthly_df.empty
+        else []
+    )
+    date_window = {
+        "start_month": months[0] if months else (start_date[:7] if start_date else None),
+        "end_month": months[-1] if months else (end_date[:7] if end_date else None),
+        "month_count": len(months),
+    }
+
+    co_mention_summary = dict(empty_co_mention)
+    delivery_path = lakehouse / "gold" / "fct_ad_delivery_weekly"
+    delivery_df = read_parquet_table(delivery_path, table_name="fct_ad_delivery_weekly") if delivery_path.exists() else pd.DataFrame()
+    if not delivery_df.empty:
+        con_cm = duckdb.connect(":memory:")
+        try:
+            con_cm.register("fct_delivery_tbl", delivery_df)
+            cm_clauses = ["country_iso = ?"]
+            cm_params: list[Any] = [country_iso]
+            if start_date:
+                cm_clauses.append("CAST(week_start AS VARCHAR) >= ?")
+                cm_params.append(start_date)
+            if end_date:
+                cm_clauses.append("CAST(week_start AS VARCHAR) <= ?")
+                cm_params.append(end_date)
+            if canon_brands:
+                placeholders = ", ".join(["?"] * len(canon_brands))
+                cm_clauses.append(f"brand_id IN ({placeholders})")
+                cm_params.extend(sorted(canon_brands))
+            cm_where = " AND ".join(cm_clauses)
+            cm_row = con_cm.execute(
+                f"""
+                SELECT
+                    COUNT(DISTINCT occurrence_id) AS total_occurrences,
+                    COUNT(DISTINCT CASE WHEN attribution_k > 1 THEN occurrence_id END) AS co_mention_occurrences,
+                    ROUND(COALESCE(SUM(CASE WHEN attribution_k > 1 THEN spend_usd ELSE 0 END), 0), 2) AS co_mention_spend_usd
+                FROM fct_delivery_tbl
+                WHERE {cm_where}
+                """,
+                cm_params,
+            ).fetchone()
+            if cm_row:
+                total_occ = int(cm_row[0] or 0)
+                co_occ = int(cm_row[1] or 0)
+                co_spend = float(cm_row[2] or 0.0)
+                co_mention_summary = {
+                    "co_mention_occurrences": co_occ,
+                    "total_occurrences": total_occ,
+                    "co_mention_spend_usd": round(co_spend, 2),
+                    "co_mention_share_pct": round(100.0 * co_occ / max(1, total_occ), 1) if total_occ > 0 else 0.0,
+                    "attribution_rule": "1/K equal split",
+                }
+        finally:
+            con_cm.close()
+
     return {
         "status": "success",
         "country_iso": country_iso,
@@ -286,24 +436,33 @@ def query_federated_sos_sov(
         "currency": "USD",
         "brands": brands_out,
         "monthly_series": _clean_records(monthly_df),
+        "date_window": date_window,
+        "co_mention_summary": co_mention_summary,
     }
 
 
 def get_creative_themes_and_fatigue(
     country: str = "Germany",
     brand_id: str | None = None,
+    start_month: str | None = None,
+    end_month: str | None = None,
+    fatigue_limit: int | None = 15,
 ) -> dict[str, Any]:
     """Computes category HHI, brand Jaccard overlap, Battleground vs Whitespace themes, and creative fatigue.
 
     Args:
         country: Target country name or ISO code (default: "Germany").
         brand_id: Optional brand identifier filter.
+        start_month: Optional inclusive ISO date/month start filter (e.g. "2026-01" or "2026-01-01").
+        end_month: Optional inclusive ISO date/month end filter (e.g. "2026-12" or "2026-12-31").
+        fatigue_limit: Optional cap on returned `fatigue_alerts` (pass None for full pre-truncation list).
 
     Returns:
-        Dict with `category_hhi`, `jaccard_overlaps`, `themes`, `scatter_points`, and `fatigue_alerts`.
+        Dict with `category_hhi`, `jaccard_overlaps`, `themes`, `scatter_points`, `fatigue_alerts`, and `fatigue_summary`.
     """
     lakehouse = get_lakehouse_root()
     country_iso = _safe_country_iso(country)
+    start_date, end_date = _month_bounds_to_dates(start_month, end_month)
     theme_weekly = read_parquet_table(
         lakehouse / "gold" / "gold_theme_spend_weekly", table_name="gold_theme_spend_weekly"
     )
@@ -312,6 +471,12 @@ def get_creative_themes_and_fatigue(
     delivery_df = read_parquet_table(
         lakehouse / "gold" / "fct_ad_delivery_weekly", table_name="fct_ad_delivery_weekly"
     )
+
+    empty_fatigue_summary = {
+        "total_alerts_evaluated": 0,
+        "total_fatigued_count": 0,
+        "total_weekly_spend_at_risk_usd": 0.0,
+    }
 
     if theme_weekly.empty:
         return {
@@ -324,6 +489,7 @@ def get_creative_themes_and_fatigue(
             "jaccard_overlaps": [],
             "scatter_points": [],
             "fatigue_alerts": [],
+            "fatigue_summary": empty_fatigue_summary,
         }
 
     canon_brand = canonicalize_brand_id(brand_id) if brand_id else None
@@ -331,9 +497,19 @@ def get_creative_themes_and_fatigue(
     con = duckdb.connect(":memory:")
     try:
         con.register("theme_weekly_tbl", theme_weekly)
+        tw_clauses = ["country_iso = ?"]
+        tw_params: list[Any] = [country_iso]
+        if start_date:
+            tw_clauses.append("CAST(week_start AS VARCHAR) >= ?")
+            tw_params.append(start_date)
+        if end_date:
+            tw_clauses.append("CAST(week_start AS VARCHAR) <= ?")
+            tw_params.append(end_date)
+        tw_where = " AND ".join(tw_clauses)
+
         # 1. HHI over theme spend shares + Battleground vs Whitespace summary
         theme_summary = con.execute(
-            """
+            f"""
             SELECT
                 theme_id,
                 theme_label,
@@ -342,25 +518,25 @@ def get_creative_themes_and_fatigue(
                 COUNT(DISTINCT brand_id) AS participating_brands,
                 LIST(DISTINCT brand_id) AS brands
             FROM theme_weekly_tbl
-            WHERE country_iso = ?
+            WHERE {tw_where}
             GROUP BY theme_id, theme_label
             ORDER BY total_spend_usd DESC
             """,
-            [country_iso],
+            tw_params,
         ).fetchdf()
 
         brand_theme_df = con.execute(
-            """
+            f"""
             SELECT
                 brand_id,
                 theme_label,
                 ROUND(SUM(theme_spend_usd), 2) AS spend_usd
             FROM theme_weekly_tbl
-            WHERE country_iso = ?
+            WHERE {tw_where}
             GROUP BY brand_id, theme_label
             ORDER BY brand_id ASC, spend_usd DESC
             """,
-            [country_iso],
+            tw_params,
         ).fetchdf()
     finally:
         con.close()
@@ -414,7 +590,7 @@ def get_creative_themes_and_fatigue(
                 }
             )
 
-    # Creative lifespan & fatigue flags (Gold creative_fatigue if available, else >=8 weeks & <=0.55 decay)
+    # Creative lifespan & fatigue flags computed directly from country/date-filtered delivery rows
     fatigue_alerts: list[dict[str, Any]] = []
     if not delivery_df.empty:
         asset_meta: dict[str, dict[str, str]] = {}
@@ -447,18 +623,14 @@ def get_creative_themes_and_fatigue(
         finally:
             con_meta.close()
 
-        gold_fatigue_path = lakehouse / "gold" / "themes_analytics" / "creative_fatigue"
-        gold_fatigue_df = (
-            read_parquet_table(gold_fatigue_path, table_name="creative_fatigue")
-            if gold_fatigue_path.exists()
-            else pd.DataFrame()
-        )
-        gold_fatigue_map: dict[tuple[str, str], dict[str, Any]] = {}
-        if not gold_fatigue_df.empty:
-            for _, grow in gold_fatigue_df.iterrows():
-                gold_fatigue_map[(str(grow["brand_id"]), str(grow["media_hash_key"]))] = grow.to_dict()
-
         del_work = delivery_df[delivery_df["country_iso"] == country_iso].copy()
+        if start_date or end_date:
+            week_str = del_work["week_start"].astype(str).str.slice(0, 10)
+            if start_date:
+                del_work = del_work[week_str >= start_date]
+                week_str = del_work["week_start"].astype(str).str.slice(0, 10)
+            if end_date:
+                del_work = del_work[week_str <= end_date]
         if canon_brand:
             del_work = del_work[del_work["brand_id"] == canon_brand]
 
@@ -475,30 +647,20 @@ def get_creative_themes_and_fatigue(
                 weekly_impr = grp.groupby("week_dt")["impressions"].sum().sort_index()
                 local_peak = float(weekly_impr.max()) if not weekly_impr.empty else 0.0
                 local_recent = float(weekly_impr.tail(2).mean()) if not weekly_impr.empty else 0.0
-                local_decay = round(local_recent / local_peak, 4) if local_peak > 0.0 else 1.0
+                decay_ratio = round(local_recent / local_peak, 4) if local_peak > 0.0 else 1.0
 
                 meta = asset_meta.get(aid, {})
-                mkey = meta.get("media_hash_key", "")
-                focal_brand = meta.get("focal_brand_id") or bid
-                theme_lbl = meta.get("theme_label") or "Unclustered"
-                gold_match = gold_fatigue_map.get((bid, mkey)) or gold_fatigue_map.get((focal_brand, mkey))
-
-                if gold_match is not None:
-                    raw_peak = _finite_float(gold_match.get("peak_weekly_impressions"))
-                    raw_recent = _finite_float(gold_match.get("recent_weekly_impressions"))
-                    raw_decay = _finite_float(gold_match.get("impression_decay_ratio"))
-                    raw_age = _finite_float(gold_match.get("avg_creative_age_weeks"))
-                    peak_impr = raw_peak if raw_peak is not None else local_peak
-                    recent_impr = raw_recent if raw_recent is not None else local_recent
-                    decay_ratio = round(raw_decay, 4) if raw_decay is not None else local_decay
-                    is_fatigued = _safe_bool(gold_match.get("is_fatigued", False))
-                    age_weeks = round(raw_age) if raw_age is not None else span_weeks
+                meta_focal = (meta.get("focal_brand_id") or "").strip()
+                if "," in meta_focal:
+                    parts = [p.strip() for p in meta_focal.split(",") if p.strip()]
+                    focal_brand = bid if bid in parts else (parts[0] if parts else bid)
                 else:
-                    peak_impr = round(local_peak, 2)
-                    recent_impr = round(local_recent, 2)
-                    decay_ratio = local_decay
-                    is_fatigued = bool(span_weeks >= 8 and decay_ratio <= 0.55)
-                    age_weeks = span_weeks
+                    focal_brand = meta_focal or bid
+                theme_lbl = meta.get("theme_label") or "Unclustered"
+                peak_impr = round(local_peak, 2)
+                recent_impr = round(local_recent, 2)
+                is_fatigued = bool(span_weeks >= 8 and decay_ratio <= 0.55)
+                age_weeks = span_weeks
 
                 wearout_score = round(max(0.0, min(1.0, 1.0 - decay_ratio)), 3)
                 short_id = aid[-8:] if len(aid) > 10 else aid
@@ -514,8 +676,8 @@ def get_creative_themes_and_fatigue(
                         "span_weeks": age_weeks,
                         "spend_usd": round(float(grp["spend_usd"].sum()), 2),
                         "impressions": int(grp["impressions"].sum()),
-                        "peak_weekly_impressions": round(peak_impr, 2),
-                        "recent_weekly_impressions": round(recent_impr, 2),
+                        "peak_weekly_impressions": peak_impr,
+                        "recent_weekly_impressions": recent_impr,
                         "impression_decay_ratio": decay_ratio,
                         "first_week": str(grp["week_dt"].min().date()),
                         "last_week": str(grp["week_dt"].max().date()),
@@ -527,7 +689,17 @@ def get_creative_themes_and_fatigue(
                 key=lambda x: (x["is_fatigued"], x["wearout_score"], x["spend_usd"]),
                 reverse=True,
             )
-            fatigue_alerts = fatigue_alerts[:15]
+
+    fatigued_rows = [a for a in fatigue_alerts if a["is_fatigued"]]
+    fatigue_summary = {
+        "total_alerts_evaluated": len(fatigue_alerts),
+        "total_fatigued_count": len(fatigued_rows),
+        "total_weekly_spend_at_risk_usd": round(
+            sum(a["spend_usd"] / max(1, a["active_weeks"]) for a in fatigued_rows), 2
+        ),
+    }
+    if fatigue_limit is not None:
+        fatigue_alerts = fatigue_alerts[:fatigue_limit]
 
     scatter_points: list[dict[str, Any]] = []
     if not dim_themes.empty:
@@ -556,6 +728,30 @@ def get_creative_themes_and_fatigue(
         "jaccard_overlaps": jaccard_pairs,
         "scatter_points": scatter_points,
         "fatigue_alerts": fatigue_alerts,
+        "fatigue_summary": fatigue_summary,
+    }
+
+
+def _summarize_delivery_group(grp: pd.DataFrame) -> dict[str, Any]:
+    """Computes spend, impressions, and impression-decay wearout over a delivery slice."""
+    work = grp.copy()
+    work["week_dt"] = pd.to_datetime(work["week_start"])
+    n_weeks = int(work["week_dt"].nunique())
+    span_weeks = max(1, int((work["week_dt"].max() - work["week_dt"].min()).days // 7) + 1)
+    weekly_impr = work.groupby("week_dt")["impressions"].sum().sort_index()
+    local_peak = float(weekly_impr.max()) if not weekly_impr.empty else 0.0
+    local_recent = float(weekly_impr.tail(2).mean()) if not weekly_impr.empty else 0.0
+    decay_ratio = round(local_recent / local_peak, 4) if local_peak > 0.0 else 1.0
+    is_fatigued = bool(span_weeks >= 8 and decay_ratio <= 0.55)
+    wearout_score = round(max(0.0, min(1.0, 1.0 - decay_ratio)), 3)
+    return {
+        "spend_usd": round(float(work["spend_usd"].sum()), 2),
+        "impressions": int(work["impressions"].sum()),
+        "active_weeks": n_weeks,
+        "span_weeks": span_weeks,
+        "impression_decay_ratio": decay_ratio,
+        "is_fatigued": is_fatigued,
+        "wearout_score": wearout_score,
     }
 
 
@@ -564,7 +760,8 @@ def inspect_creative_evidence(
     brand_id: str | None = None,
     hook_type: str | None = None,
     only_overridden: bool = False,
-    limit: int = 24,
+    limit: int = 100,
+    country: str | None = None,
 ) -> dict[str, Any]:
     """Queries the live DuckDB creative view (`vw_live_creative_dissection`) combining Vision v2 & HITL overrides.
 
@@ -573,12 +770,21 @@ def inspect_creative_evidence(
         brand_id: Optional brand filter (`matched_brand_id` or `evaluated_brand_id`).
         hook_type: Optional hook classification filter (`offer_first`, `product_demo`, etc.).
         only_overridden: If True, returns only creatives with human overrides.
-        limit: Maximum creative cards returned (default 24).
+        limit: Maximum creative cards returned (default 100, max 200).
+        country: Optional market name or ISO code (`None` or `'all'` = All Markets).
 
     Returns:
         Dict with `items` (each containing `media_endpoint` and live `has_human_override` status) and `audit_summary`.
     """
     lakehouse = get_lakehouse_root()
+    raw_country = country.strip() if country and country.strip() else None
+    target_country_iso = (
+        _safe_country_iso(raw_country)
+        if raw_country and raw_country.lower() not in ("all", "all markets")
+        else None
+    )
+    display_country = country_display_name(target_country_iso) if target_country_iso else "All Markets"
+
     con = duckdb.connect(":memory:")
     try:
         themes_path = _resolve_themes_path(lakehouse)
@@ -597,11 +803,24 @@ def inspect_creative_evidence(
             clauses.append("(asset_id = ? OR STARTS_WITH(LOWER(asset_id), LOWER(?)) OR LOWER(asset_id) LIKE LOWER(?))")
             params.extend([exact_aid, exact_aid, f"%{exact_aid}"])
         if brand_id:
-            canon = canonicalize_brand_id(brand_id) or brand_id.strip()
-            clauses.append(
-                "(COALESCE(NULLIF(matched_brand_id, ''), '') = ? OR evaluated_brand_id = ? OR brand_id_raw = ?)"
-            )
-            params.extend([canon, canon, canon])
+            raw_brand_filter = brand_id.strip()
+            if raw_brand_filter.lower() in ("unverified / other", "unverified", "other"):
+                clauses.append(
+                    "(belongs_to_brand = FALSE OR COALESCE(NULLIF(matched_brand_id, ''), '') = 'Unverified / Other')"
+                )
+            else:
+                canon = canonicalize_brand_id(raw_brand_filter) or raw_brand_filter
+                clauses.append(
+                    "("
+                    "belongs_to_brand = TRUE AND "
+                    "list_contains("
+                    "string_split("
+                    "COALESCE(NULLIF(matched_brand_id, ''), NULLIF(evaluated_brand_id, ''), brand_id_raw), ','"
+                    "), ?"
+                    ")"
+                    ")"
+                )
+                params.append(canon)
         if hook_type:
             clauses.append("LOWER(COALESCE(hook_type, '')) = LOWER(?)")
             params.append(hook_type.strip())
@@ -635,27 +854,27 @@ def inspect_creative_evidence(
         con.close()
 
     items = _clean_records(df)
+    item_aids = {str(item["asset_id"]) for item in items if item.get("asset_id")}
     item_mkeys = {
         str(item["media_hash_key"])
         for item in items
         if item.get("media_hash_key") is not None and str(item["media_hash_key"])
     }
 
-    gold_fatigue_path = lakehouse / "gold" / "themes_analytics" / "creative_fatigue"
-    fatigue_by_brand_hash: dict[tuple[str, str], dict[str, Any]] = {}
-    fatigue_by_hash: dict[str, dict[str, Any]] = {}
-    if item_mkeys and gold_fatigue_path.exists():
-        fatigue_df = read_parquet_table(gold_fatigue_path, table_name="creative_fatigue")
-        if not fatigue_df.empty and "media_hash_key" in fatigue_df.columns:
-            fatigue_filtered = fatigue_df[fatigue_df["media_hash_key"].astype(str).isin(item_mkeys)]
-            for fdict in fatigue_filtered.to_dict(orient="records"):
-                raw_b = fdict.get("brand_id")
-                raw_m = fdict.get("media_hash_key")
-                bkey = str(raw_b) if raw_b is not None and pd.notna(raw_b) else ""
-                mkey = str(raw_m) if raw_m is not None and pd.notna(raw_m) else ""
-                if mkey:
-                    fatigue_by_brand_hash[(bkey, mkey)] = fdict
-                    fatigue_by_hash.setdefault(mkey, fdict)
+    delivery_by_asset_brand: dict[tuple[str, str], dict[str, Any]] = {}
+    delivery_by_asset: dict[str, dict[str, Any]] = {}
+    delivery_path = lakehouse / "gold" / "fct_ad_delivery_weekly"
+    if item_aids and delivery_path.exists():
+        delivery_df = read_parquet_table(delivery_path, table_name="fct_ad_delivery_weekly")
+        if not delivery_df.empty and "asset_id" in delivery_df.columns:
+            del_sub = delivery_df[delivery_df["asset_id"].astype(str).isin(item_aids)].copy()
+            if target_country_iso and "country_iso" in del_sub.columns:
+                del_sub = del_sub[del_sub["country_iso"] == target_country_iso]
+            if not del_sub.empty:
+                for (aid_raw, bid_raw), grp in del_sub.groupby(["asset_id", "brand_id"]):
+                    delivery_by_asset_brand[(str(aid_raw), str(bid_raw))] = _summarize_delivery_group(grp)
+                for aid_raw, grp in del_sub.groupby("asset_id"):
+                    delivery_by_asset[str(aid_raw)] = _summarize_delivery_group(grp)
 
     theme_scope_map: dict[str, str] = {}
     if item_mkeys and themes_path.exists():
@@ -674,10 +893,16 @@ def inspect_creative_evidence(
                 if mkey and tscope is not None and pd.notna(tscope) and str(tscope):
                     theme_scope_map[mkey] = str(tscope)
 
+    requested_brand_canon = (
+        canonicalize_brand_id(brand_id.strip())
+        if brand_id and brand_id.strip().lower() not in ("unverified / other", "unverified", "other")
+        else None
+    )
     for item in items:
         aid = str(item["asset_id"])
         item["short_asset_id"] = aid[-8:] if len(aid) > 10 else aid
         item["media_endpoint"] = f"/api/v1/media/{aid}"
+        item["country_name"] = display_country
         mkey = str(item.get("media_hash_key") or "")
         focal_brand = str(
             item.get("matched_brand_id")
@@ -685,16 +910,32 @@ def inspect_creative_evidence(
             or item.get("brand_id_raw")
             or ""
         )
-        fmatch = fatigue_by_brand_hash.get((focal_brand, mkey)) or fatigue_by_hash.get(mkey)
-        raw_decay = _finite_float(fmatch.get("impression_decay_ratio")) if fmatch else None
-        raw_age = _finite_float(fmatch.get("avg_creative_age_weeks")) if fmatch else None
-        decay_ratio = round(raw_decay, 4) if raw_decay is not None else None
-        item["is_fatigued"] = _safe_bool(fmatch.get("is_fatigued", False)) if fmatch else False
-        item["impression_decay_ratio"] = decay_ratio
-        item["active_weeks"] = round(raw_age) if raw_age is not None else None
-        item["wearout_score"] = (
-            round(max(0.0, min(1.0, 1.0 - decay_ratio)), 3) if decay_ratio is not None else None
+        raw_brand = str(item.get("brand_id_raw") or "")
+        comention_match = (
+            delivery_by_asset_brand.get((aid, requested_brand_canon))
+            if requested_brand_canon and "," in focal_brand
+            else None
         )
+        dmatch = (
+            comention_match
+            or delivery_by_asset_brand.get((aid, focal_brand))
+            or delivery_by_asset_brand.get((aid, raw_brand))
+            or delivery_by_asset.get(aid)
+        )
+        if dmatch is not None:
+            item["spend_usd"] = dmatch["spend_usd"]
+            item["impressions"] = dmatch["impressions"]
+            item["is_fatigued"] = dmatch["is_fatigued"]
+            item["impression_decay_ratio"] = dmatch["impression_decay_ratio"]
+            item["active_weeks"] = dmatch["active_weeks"]
+            item["wearout_score"] = dmatch["wearout_score"]
+        else:
+            item["spend_usd"] = None
+            item["impressions"] = None
+            item["is_fatigued"] = False
+            item["impression_decay_ratio"] = None
+            item["active_weeks"] = None
+            item["wearout_score"] = None
         item["theme_scope"] = theme_scope_map.get(mkey)
 
     total_assets = int(summary_row[0] or 0) if summary_row else 0
@@ -811,14 +1052,19 @@ def run_mmm_what_if_simulation(
 
     using_fallback_scope = False
     if not (scope_dir / "response_curves.json").exists():
-        scopes = list_available_mmm_scopes()
-        if not scopes:
-            return {
-                "status": "not_found",
-                "message": "No pre-computed MMM artifacts found in lakehouse/gold/mmm_artifacts.",
-            }
-        scope_dir = lakehouse / "gold" / "mmm_artifacts" / scopes[0]["scope_key"]
-        using_fallback_scope = True
+        de_fallback = lakehouse / "gold" / "mmm_artifacts" / f"{canon_brand}_DE"
+        if (de_fallback / "response_curves.json").exists():
+            scope_dir = de_fallback
+            using_fallback_scope = True
+        else:
+            scopes = list_available_mmm_scopes()
+            if not scopes:
+                return {
+                    "status": "not_found",
+                    "message": "No pre-computed MMM artifacts found in lakehouse/gold/mmm_artifacts.",
+                }
+            scope_dir = lakehouse / "gold" / "mmm_artifacts" / scopes[0]["scope_key"]
+            using_fallback_scope = True
 
     requested_proxy = panel_type.lower().strip() in ("google_trends_proxy", "proxy")
     if requested_proxy and (scope_dir / "response_curves_proxy.json").exists():
@@ -985,28 +1231,93 @@ def get_velocity_breakout_alerts_and_ops(
     }
 
 
-def get_portal_overview() -> dict[str, Any]:
+def get_portal_overview(
+    country: str = "Germany",
+    brand_id: str = "BMW",
+    start_month: str | None = None,
+    end_month: str | None = None,
+) -> dict[str, Any]:
     """Assembles unified executive KPIs across Lakehouse Gold, MMM, Velocity, and HITL audit coverage."""
-    sos_de = query_federated_sos_sov(country="Germany")
-    themes_de = get_creative_themes_and_fatigue(country="Germany")
+    canon_brand = canonicalize_brand_id(brand_id) or "BMW"
+    country_iso = _safe_country_iso(country)
+    country_name = country_display_name(country_iso)
+
+    sos_market = query_federated_sos_sov(country=country, start_month=start_month, end_month=end_month)
+    themes_market = get_creative_themes_and_fatigue(
+        country=country, start_month=start_month, end_month=end_month, fatigue_limit=None
+    )
     ops = get_velocity_breakout_alerts_and_ops(top_k=5)
-    mmm = run_mmm_what_if_simulation(brand_id="BMW", country="Germany", optimize=False)
+    ops_brand = get_velocity_breakout_alerts_and_ops(top_k=50, brand_id=canon_brand)
+    mmm = run_mmm_what_if_simulation(brand_id=canon_brand, country=country, optimize=False)
+    lakehouse = get_lakehouse_root()
+    live_audit = _compute_audit_coverage_by_brand(lakehouse)
+    brand_audit = _compute_brand_asset_audit_counts(lakehouse, canon_brand)
+
+    market_total_spend = float(sos_market.get("total_spend_usd", 0.0) or 0.0)
+    market_total_impr = int(sos_market.get("total_impressions", 0) or 0)
+    brand_row = next(
+        (b for b in sos_market.get("brands", []) if b.get("brand_id") == canon_brand),
+        None,
+    )
+    brand_spend = float(brand_row.get("total_spend_usd", 0.0)) if brand_row else 0.0
+    brand_impr = int(brand_row.get("total_impressions", 0)) if brand_row else 0
+    brand_sos = float(brand_row.get("sos_pct", 0.0)) if brand_row else 0.0
+    brand_sov = float(brand_row.get("sov_pct", 0.0)) if brand_row else 0.0
+    active_creatives = int(brand_row.get("peak_creatives_per_month", 0)) if brand_row else 0
+
+    verified_brand_assets = brand_audit["verified_assets"]
+    total_brand_assets = brand_audit["total_assets"]
+    brand_audit_cov = round(100.0 * verified_brand_assets / max(1, total_brand_assets), 2)
+    portfolio_verified_assets = sum(int(v.get("verified_assets", 0) or 0) for v in live_audit.values())
+    portfolio_total_assets = sum(int(v.get("total_assets", 0) or 0) for v in live_audit.values())
+    portfolio_audit_cov = (
+        round(100.0 * portfolio_verified_assets / max(1, portfolio_total_assets), 2)
+        if portfolio_total_assets > 0
+        else float(sos_market.get("audit_coverage_pct", 0.0) or 0.0)
+    )
+
+    brand_fatigued = [
+        a
+        for a in themes_market.get("fatigue_alerts", [])
+        if (a.get("focal_brand_id") or a.get("brand_id")) == canon_brand and a.get("is_fatigued")
+    ]
+    brand_wearout_spend = round(
+        sum(float(a.get("spend_usd", 0.0) or 0.0) / max(1, int(a.get("active_weeks", 1) or 1)) for a in brand_fatigued),
+        2,
+    )
+
+    brand_queue = ops_brand.get("breakout_queue", [])
+    top_vel_x = 0.0
+    for v in brand_queue:
+        thresh = max(0.05, float(v.get("alert_threshold") or 0.2136))
+        mult = round(float(v.get("breakout_prob") or 0.0) / thresh, 1)
+        if mult > top_vel_x:
+            top_vel_x = mult
+
+    as_of_date = str(ops.get("drift_report", {}).get("generated_at_utc") or "")[:10] or "Live Lakehouse"
+    fatigue_summary = themes_market.get("fatigue_summary", {})
 
     return {
         "status": "success",
         "market_highlight": {
-            "country_iso": "DE",
-            "country_name": "Germany",
-            "total_spend_usd": sos_de.get("total_spend_usd", 0.0),
-            "total_impressions": sos_de.get("total_impressions", 0),
-            "audit_coverage_pct": sos_de.get("audit_coverage_pct", 0.0),
-            "brands": sos_de.get("brands", []),
+            "country_iso": country_iso,
+            "country_name": country_name,
+            "total_spend_usd": market_total_spend,
+            "total_impressions": market_total_impr,
+            "audit_coverage_pct": sos_market.get("audit_coverage_pct", 0.0),
+            "brands": sos_market.get("brands", []),
         },
         "theme_summary": {
-            "category_hhi": themes_de.get("category_hhi", 0.0),
-            "hhi_concentration": themes_de.get("hhi_concentration", "Unknown"),
-            "theme_count": len(themes_de.get("themes", [])),
-            "fatigued_creative_count": sum(1 for a in themes_de.get("fatigue_alerts", []) if a.get("is_fatigued")),
+            "category_hhi": themes_market.get("category_hhi", 0.0),
+            "hhi_concentration": themes_market.get("hhi_concentration", "Unknown"),
+            "theme_count": len(themes_market.get("themes", [])),
+            "fatigued_creative_count": int(
+                fatigue_summary.get(
+                    "total_fatigued_count",
+                    sum(1 for a in themes_market.get("fatigue_alerts", []) if a.get("is_fatigued")),
+                )
+            ),
+            "wearout_spend_at_risk_usd": float(fatigue_summary.get("total_weekly_spend_at_risk_usd", 0.0) or 0.0),
         },
         "mmm_highlight": {
             "brand_id": mmm.get("artifact_scope", {}).get("brand_id"),
@@ -1023,6 +1334,31 @@ def get_portal_overview() -> dict[str, Any]:
             "finops_spend_usd": ops.get("finops_summary", {}).get("total_estimated_cost_usd", 0.0),
             "golden_eval_cases": ops.get("vision_eval", {}).get("total_cases", 0),
         },
+        "brand_highlight": {
+            "brand_id": canon_brand,
+            "country_iso": country_iso,
+            "country_name": country_name,
+            "spend_usd": round(brand_spend, 2),
+            "impressions": brand_impr,
+            "market_total_spend_usd": round(market_total_spend, 2),
+            "market_total_impressions": market_total_impr,
+            "sos_pct": brand_sos,
+            "sov_pct": brand_sov,
+            "efficiency_gap_pp": round(brand_sov - brand_sos, 2),
+            "active_creatives": active_creatives,
+            "verified_brand_assets": verified_brand_assets,
+            "total_brand_assets": total_brand_assets,
+            "brand_audit_coverage_pct": brand_audit_cov,
+            "portfolio_verified_assets": portfolio_verified_assets,
+            "portfolio_total_assets": portfolio_total_assets,
+            "portfolio_audit_coverage_pct": portfolio_audit_cov,
+            "fatigued_count": len(brand_fatigued),
+            "wearout_spend_at_risk_usd": brand_wearout_spend,
+            "youtube_breakouts_count": int(ops_brand.get("predicted_breakouts", 0) or 0),
+            "top_breakout_velocity_x": top_vel_x,
+            "as_of_date": as_of_date,
+        },
+        "date_window": sos_market.get("date_window"),
     }
 
 

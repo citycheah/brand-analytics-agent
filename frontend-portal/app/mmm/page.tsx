@@ -1,11 +1,19 @@
 "use client";
 
-import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Info,
   Lock,
   Play,
   RotateCcw,
@@ -25,14 +33,27 @@ import {
   YAxis,
 } from "recharts";
 import { usePortal } from "@/context/PortalContext";
-import { evaluateHillResponse, formatCurrency } from "@/lib/analytics";
-import { getPortalMmm, simulateMmm, toUiBrandId } from "@/lib/api";
+import {
+  evaluateHillResponse,
+  formatCurrency,
+  projectMarketShareFromMmm,
+  resolveMmmScenario,
+} from "@/lib/analytics";
+import {
+  getPortalMmm,
+  getPortalThemes,
+  simulateMmm,
+  toUiBrandId,
+} from "@/lib/api";
 import {
   BRAND_CATALOG,
   CHANNEL_COLORS,
+  DATE_PRESET_MAP,
   type MmmChannelKey,
   type MmmPanelType,
   type MmmResponse,
+  type MmmScenarioId,
+  type PortalThemesResponse,
 } from "@/lib/types";
 
 const CHANNEL_KEYS: MmmChannelKey[] = [
@@ -70,18 +91,48 @@ export default function MmmPage() {
   );
 }
 
+const SCENARIO_OPTIONS: Array<{ id: MmmScenarioId; label: string }> = [
+  { id: "close_sov_gap", label: "Close Leader Gap" },
+  { id: "reallocate_fatigue", label: "Shift Saturated Spend" },
+  { id: "amplify_youtube", label: "Amplify Video (+20%)" },
+];
+
+function isScenarioId(val: string | null): val is MmmScenarioId {
+  return (
+    val === "close_sov_gap" ||
+    val === "reallocate_fatigue" ||
+    val === "amplify_youtube"
+  );
+}
+
+function parseBudgetInput(raw: string): number | null {
+  const cleaned = raw.replace(/[$,\s]/g, "");
+  if (!cleaned || !/^\d+(\.\d+)?$/.test(cleaned)) return null;
+  const num = Math.round(Number(cleaned));
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
 function MmmContent() {
-  const { myBrandId, navigate, theme } = usePortal();
+  const { myBrandId, country, datePreset, storageHydrated, navigate, theme } =
+    usePortal();
   const searchParams = useSearchParams();
 
   const [panelType, setPanelType] = useState<MmmPanelType>("conversions");
   const [mmmData, setMmmData] = useState<MmmResponse | null>(null);
+  const [themesData, setThemesData] = useState<PortalThemesResponse | null>(
+    null
+  );
   const [sliderSpend, setSliderSpend] = useState<Record<MmmChannelKey, number>>({
     own_spend_meta_usd: 20_000,
     own_spend_youtube_usd: 20_000,
     own_spend_tiktok_usd: 12_000,
     own_spend_display_usd: 10_000,
   });
+  const [budgetInputText, setBudgetInputText] = useState("62000");
+  const [budgetInputError, setBudgetInputError] = useState<string | null>(null);
+  const [activeScenario, setActiveScenario] = useState<MmmScenarioId | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
   const [simulating, setSimulating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -89,6 +140,8 @@ function MmmContent() {
   const [chartsReady, setChartsReady] = useState(false);
 
   const latestRequestRef = useRef(0);
+  const consumedScenarioKeyRef = useRef<string | null>(null);
+  const activePeriod = DATE_PRESET_MAP[datePreset] ?? DATE_PRESET_MAP.all;
 
   useEffect(() => {
     setChartsReady(true);
@@ -96,6 +149,7 @@ function MmmContent() {
 
   // Detect if user navigated here via a competitor ?brand_id= (case-insensitive canonical check)
   const requestedBrandParam = searchParams.get("brand_id");
+  const scenarioParam = searchParams.get("scenario");
   const normalizedParamBrand = requestedBrandParam
     ? toUiBrandId(requestedBrandParam)
     : null;
@@ -111,15 +165,30 @@ function MmmContent() {
     setLoading(true);
     setSimulating(false);
     setErrorMsg(null);
-    getPortalMmm({
-      brand_id: myBrandId,
-      country: "Germany",
-      panel_type: panelType,
-    })
-      .then((res) => {
+    setBudgetInputError(null);
+    setActiveScenario(null);
+    Promise.all([
+      getPortalMmm({
+        brand_id: myBrandId,
+        country,
+        panel_type: panelType,
+      }),
+      getPortalThemes({
+        country,
+        brand_id: "all",
+        start_month: activePeriod.startMonth,
+        end_month: activePeriod.endMonth,
+      }).catch(() => null),
+    ])
+      .then(([mRes, tRes]) => {
         if (reqId !== latestRequestRef.current) return;
-        setMmmData(res);
-        setSliderSpend(buildInitialSpendMap(res));
+        setMmmData(mRes);
+        setThemesData(tRes);
+        const initSpend = buildInitialSpendMap(mRes);
+        setSliderSpend(initSpend);
+        setBudgetInputText(
+          String(Math.round(mRes.simulation.baseline_total_spend_usd))
+        );
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -134,7 +203,14 @@ function MmmContent() {
     return () => {
       latestRequestRef.current += 1;
     };
-  }, [myBrandId, panelType]);
+  }, [
+    myBrandId,
+    country,
+    datePreset,
+    activePeriod.startMonth,
+    activePeriod.endMonth,
+    panelType,
+  ]);
 
   const activeChannelKeys = useMemo(
     () =>
@@ -148,55 +224,146 @@ function MmmContent() {
     [activeChannelKeys, sliderSpend]
   );
 
-  const handleRunSimulation = async (optimize: boolean) => {
-    if (!mmmData) return;
-    const reqId = ++latestRequestRef.current;
-    setSimulating(true);
-    setErrorMsg(null);
-    try {
-      const targetBudget = optimize
-        ? totalProposedBudget > 0
-          ? totalProposedBudget
-          : mmmData.simulation.baseline_total_spend_usd
-        : totalProposedBudget;
-      const res = await simulateMmm({
-        brand_id: myBrandId,
-        country: "Germany",
-        total_budget_usd: targetBudget,
-        proposed_spend_by_channel: sliderSpend,
-        optimize,
-        panel_type: panelType,
-      });
-      if (reqId !== latestRequestRef.current) return;
-      setMmmData(res);
-      const nextSpend = { ...sliderSpend };
-      for (const row of res.simulation.channels) {
-        nextSpend[row.channel_key] = Math.round(row.proposed_spend_usd);
-      }
-      setSliderSpend(nextSpend);
-    } catch (err) {
-      if (reqId !== latestRequestRef.current) return;
-      setErrorMsg(
-        err instanceof Error ? err.message : "MMM simulation failed."
+  const commitBudgetInput = useCallback((): number | null => {
+    const parsed = parseBudgetInput(budgetInputText);
+    if (parsed === null) {
+      setBudgetInputError(
+        "Enter a positive weekly USD budget (e.g. 75000)."
       );
-    } finally {
-      if (reqId === latestRequestRef.current) {
-        setSimulating(false);
-      }
+      return null;
     }
-  };
+    setBudgetInputError(null);
+    setBudgetInputText(String(parsed));
+    return parsed;
+  }, [budgetInputText]);
+
+  const handleRunSimulation = useCallback(
+    async (
+      optimize: boolean,
+      explicitBudget?: number,
+      explicitSpend?: Record<MmmChannelKey, number>
+    ) => {
+      if (!mmmData) return;
+      let targetBudget = explicitBudget;
+      if (optimize && targetBudget === undefined) {
+        const committed = commitBudgetInput();
+        if (committed === null) return;
+        targetBudget = committed;
+      }
+
+      const spendPayload = explicitSpend ?? sliderSpend;
+      if (targetBudget === undefined) {
+        targetBudget = activeChannelKeys.reduce(
+          (acc, k) => acc + (spendPayload[k] ?? 0),
+          0
+        );
+      }
+
+      const reqId = ++latestRequestRef.current;
+      setSimulating(true);
+      setErrorMsg(null);
+      try {
+        const res = await simulateMmm({
+          brand_id: myBrandId,
+          country,
+          total_budget_usd: targetBudget,
+          proposed_spend_by_channel: spendPayload,
+          optimize,
+          panel_type: panelType,
+        });
+        if (reqId !== latestRequestRef.current) return;
+        setMmmData(res);
+        const nextSpend = { ...spendPayload };
+        for (const row of res.simulation.channels) {
+          nextSpend[row.channel_key] = Math.round(row.proposed_spend_usd);
+        }
+        setSliderSpend(nextSpend);
+        setBudgetInputText(
+          String(Math.round(res.simulation.simulated_total_spend_usd))
+        );
+        setBudgetInputError(null);
+      } catch (err) {
+        if (reqId !== latestRequestRef.current) return;
+        setErrorMsg(
+          err instanceof Error ? err.message : "MMM simulation failed."
+        );
+      } finally {
+        if (reqId === latestRequestRef.current) {
+          setSimulating(false);
+        }
+      }
+    },
+    [
+      mmmData,
+      commitBudgetInput,
+      sliderSpend,
+      activeChannelKeys,
+      myBrandId,
+      country,
+      panelType,
+    ]
+  );
+
+  const handleApplyScenario = useCallback(
+    async (scenarioId: MmmScenarioId) => {
+      if (!mmmData) return;
+      const resolved = resolveMmmScenario(
+        scenarioId,
+        mmmData,
+        themesData?.sos_sov.brands ?? [],
+        myBrandId
+      );
+      setActiveScenario(scenarioId);
+      setBudgetInputText(String(resolved.targetBudgetUsd));
+      setBudgetInputError(null);
+      if (resolved.proposedSpendByChannel) {
+        setSliderSpend(resolved.proposedSpendByChannel);
+        await handleRunSimulation(
+          false,
+          resolved.targetBudgetUsd,
+          resolved.proposedSpendByChannel
+        );
+      } else {
+        await handleRunSimulation(true, resolved.targetBudgetUsd);
+      }
+    },
+    [mmmData, themesData, myBrandId, handleRunSimulation]
+  );
+
+  useEffect(() => {
+    if (!storageHydrated || loading || !mmmData || !themesData) return;
+    if (!isScenarioId(scenarioParam)) return;
+    const scenarioKey = `${myBrandId}:${country}:${scenarioParam}`;
+    if (consumedScenarioKeyRef.current === scenarioKey) return;
+    consumedScenarioKeyRef.current = scenarioKey;
+    void handleApplyScenario(scenarioParam);
+  }, [
+    storageHydrated,
+    loading,
+    mmmData,
+    themesData,
+    scenarioParam,
+    myBrandId,
+    country,
+    handleApplyScenario,
+  ]);
 
   const handleResetBaseline = async () => {
     if (!mmmData) return;
     const reqId = ++latestRequestRef.current;
     const base = buildInitialSpendMap(mmmData);
     setSliderSpend(base);
+    setBudgetInputText(
+      String(Math.round(mmmData.simulation.baseline_total_spend_usd))
+    );
+    setBudgetInputError(null);
+    setActiveScenario(null);
     setSimulating(true);
     setErrorMsg(null);
     try {
       const res = await simulateMmm({
         brand_id: myBrandId,
-        country: "Germany",
+        country,
         total_budget_usd: mmmData.simulation.baseline_total_spend_usd,
         proposed_spend_by_channel: base,
         optimize: false,
@@ -260,6 +427,16 @@ function MmmContent() {
     };
   }, [mmmData]);
 
+  const marketProjection = useMemo(() => {
+    if (!mmmData || !themesData) return null;
+    return projectMarketShareFromMmm(
+      mmmData.simulation.baseline_total_spend_usd,
+      mmmData.simulation.simulated_total_spend_usd,
+      themesData.sos_sov.brands,
+      myBrandId
+    );
+  }, [mmmData, themesData, myBrandId]);
+
   const selectedLadder = useMemo(() => {
     if (!mmmData || mmmData.ladder_comparison.length === 0) return null;
     return (
@@ -278,11 +455,12 @@ function MmmContent() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-            Budget & ROI Planner — {myBrandName} (Germany 1st-Party)
+            Budget & ROI Planner — {myBrandName} ({country} 1st-Party)
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Bayesian Hill diminishing-returns simulator strictly calibrated to
-            1st-party {myBrandName} Germany weekly media panels.
+            Bayesian Hill diminishing-returns simulator calibrated to 1st-party{" "}
+            {myBrandName} weekly media curves and {country} SOS/SOV market
+            denominators.
           </p>
         </div>
 
@@ -358,6 +536,27 @@ function MmmContent() {
         </div>
       )}
 
+      {/* Regional Calibration Notice when falling back to DE response curves */}
+      {mmmData?.artifact_scope?.used_fallback_scope && (
+        <div
+          role="status"
+          data-testid="regional-calibration-banner"
+          className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/80 dark:bg-blue-950/40 px-4 py-3 flex items-start gap-3 text-xs text-blue-900 dark:text-blue-200"
+        >
+          <Info className="h-4 w-4 mt-0.5 shrink-0 text-blue-700 dark:text-blue-400" />
+          <div>
+            <span className="font-semibold">Regional Calibration Notice:</span>{" "}
+            Pre-computed Bayesian MMM curves are calibrated on{" "}
+            <span className="font-mono font-medium">
+              {mmmData.artifact_scope.brand_id}_{mmmData.artifact_scope.country_iso}
+            </span>{" "}
+            and scaled via dimensionless spend multiplier against live{" "}
+            <span className="font-semibold">{country}</span> SOS/SOV category
+            denominators.
+          </div>
+        </div>
+      )}
+
       {/* ROAS Claim Blocked Governance Banner (Google Trends Proxy Mode) */}
       {mmmData?.roas_claim_blocked && (
         <div
@@ -385,11 +584,11 @@ function MmmContent() {
         </div>
       )}
 
-      {/* Executive Takeaway Banner */}
+      {/* Executive Takeaway Banner (4 columns including Projected Market Share) */}
       {mmmData && takeaway && (
         <section
           aria-label="Executive Takeaway"
-          className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4 grid grid-cols-1 md:grid-cols-3 gap-4"
+          className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4"
         >
           <div>
             <div className="text-xs text-zinc-500 dark:text-zinc-400">
@@ -404,7 +603,7 @@ function MmmContent() {
             </div>
           </div>
 
-          <div className="md:border-l md:border-zinc-200 dark:md:border-zinc-800 md:pl-4">
+          <div className="xl:border-l xl:border-zinc-200 dark:xl:border-zinc-800 xl:pl-4">
             <div className="text-xs text-zinc-500 dark:text-zinc-400">
               Most Saturated Channel
             </div>
@@ -417,7 +616,7 @@ function MmmContent() {
             </div>
           </div>
 
-          <div className="md:border-l md:border-zinc-200 dark:md:border-zinc-800 md:pl-4">
+          <div className="xl:border-l xl:border-zinc-200 dark:xl:border-zinc-800 xl:pl-4">
             <div className="text-xs text-zinc-500 dark:text-zinc-400">
               Expected Outcome Lift (
               {mmmData.roas_claim_blocked ? "Proxy Index" : "Conversions"})
@@ -439,6 +638,22 @@ function MmmContent() {
               {mmmData.simulation.baseline_total_contribution.toLocaleString()}{" "}
               →{" "}
               {mmmData.simulation.simulated_total_contribution.toLocaleString()}
+            </div>
+          </div>
+
+          <div className="xl:border-l xl:border-zinc-200 dark:xl:border-zinc-800 xl:pl-4">
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">
+              Projected {country} SOS % & Est. SOV %
+            </div>
+            <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+              {marketProjection
+                ? `${marketProjection.baselineSosPct.toFixed(1)}% → ${marketProjection.projectedSosPct.toFixed(1)}% SOS`
+                : "Loading market share..."}
+            </div>
+            <div className="mt-0.5 text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+              {marketProjection
+                ? `Est. ${marketProjection.estimatedSovPct.toFixed(1)}% SOV (constant-CPM est.)`
+                : activePeriod.label}
             </div>
           </div>
         </section>
@@ -474,6 +689,88 @@ function MmmContent() {
                 <RotateCcw className="h-3 w-3" />
                 <span>Reset</span>
               </button>
+            </div>
+
+            {/* 3 Strategic Scenario Chips (#3) */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Strategic Scenarios
+              </div>
+              <div
+                role="group"
+                aria-label="Strategic MMM Scenarios"
+                className="flex flex-wrap gap-1.5"
+              >
+                {SCENARIO_OPTIONS.map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    disabled={simulating}
+                    aria-pressed={activeScenario === sc.id}
+                    onClick={() => void handleApplyScenario(sc.id)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${
+                      activeScenario === sc.id
+                        ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                        : "border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 text-zinc-700 hover:border-zinc-400 dark:text-zinc-300 dark:hover:border-zinc-500"
+                    }`}
+                  >
+                    {sc.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Buffered Direct Target Weekly Budget Input (#19) */}
+            <div className="space-y-1">
+              <label
+                htmlFor="mmm-target-budget-input"
+                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Target Weekly Budget ($ USD)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="mmm-target-budget-input"
+                  name="target_weekly_budget_usd"
+                  type="text"
+                  inputMode="numeric"
+                  enterKeyHint="done"
+                  value={budgetInputText}
+                  onChange={(e) => {
+                    setBudgetInputText(e.target.value);
+                    if (budgetInputError) setBudgetInputError(null);
+                  }}
+                  onBlur={() => {
+                    commitBudgetInput();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      const parsed = commitBudgetInput();
+                      if (parsed !== null) {
+                        void handleRunSimulation(true, parsed);
+                      }
+                    }
+                  }}
+                  aria-describedby="mmm-budget-help"
+                  aria-invalid={budgetInputError ? "true" : undefined}
+                  className="flex-1 h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 text-xs font-mono tabular-nums text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+                />
+                <span
+                  id="mmm-budget-help"
+                  className="text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
+                >
+                  Press Enter or click Auto-Optimize
+                </span>
+              </div>
+              {budgetInputError && (
+                <p
+                  role="alert"
+                  className="text-[11px] text-rose-700 dark:text-rose-400"
+                >
+                  {budgetInputError}
+                </p>
+              )}
             </div>
 
             <div className="space-y-4">
@@ -524,12 +821,18 @@ function MmmContent() {
                       max={curve.max_spend_usd}
                       step={500}
                       value={Math.round(val)}
-                      onChange={(e) =>
-                        setSliderSpend((prev) => ({
-                          ...prev,
-                          [key]: Number(e.target.value),
-                        }))
-                      }
+                      onChange={(e) => {
+                        const nextVal = Number(e.target.value);
+                        const updated = { ...sliderSpend, [key]: nextVal };
+                        const nextTotal = activeChannelKeys.reduce(
+                          (acc, k) => acc + (updated[k] ?? 0),
+                          0
+                        );
+                        setActiveScenario(null);
+                        setBudgetInputError(null);
+                        setSliderSpend(updated);
+                        setBudgetInputText(String(Math.round(nextTotal)));
+                      }}
                       className="cis-slider w-full"
                     />
 
@@ -794,7 +1097,7 @@ function MmmContent() {
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                 Share of attributed outcome vs. spend share by creative theme (
-                {myBrandName} Germany).
+                {myBrandName} · {country}).
               </p>
             </div>
             <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">

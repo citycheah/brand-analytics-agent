@@ -10,8 +10,10 @@ import {
   adaptVelocityResponse,
   getMediaUrl,
   getPortalThemes,
+  inferVideoThemeLabel,
   normalizeWearoutPct,
   postOverride,
+  streamCopilotQuery,
   toBackendBrand,
   toUiBrandId,
 } from './api';
@@ -634,5 +636,198 @@ test('getPortalThemes passes brand_id query parameter and adaptCreativeItem infe
       },
     ],
   });
-  assert.ok(velOffset.breakout_queue[0].published_days_ago > 100);
+  assert.equal(velOffset.breakout_queue[0].published_days_ago > 100, true);
+  assert.equal(velOffset.breakout_queue[0].country, 'EU-Wide');
+});
+
+test('UX v2 adapters map brand_highlight overview, >=56 wearout cutoff, creative spend, MMM country, and video themes', async () => {
+  const ovSingle = adaptOverviewResponse({
+    market_highlight: {
+      country_iso: 'FR',
+      country_name: 'France',
+      total_spend_usd: 22_500_000,
+      total_impressions: 2_900_000_000,
+      audit_coverage_pct: 98.0,
+    },
+    theme_summary: {
+      theme_count: 11,
+      fatigued_creative_count: 28,
+      wearout_spend_at_risk_usd: 84_500,
+    },
+    velocity_highlight: {
+      predicted_breakouts: 9,
+    },
+    brand_highlight: {
+      brand_id: 'Porsche',
+      country_iso: 'FR',
+      country_name: 'France',
+      spend_usd: 5_400_000,
+      impressions: 725_000_000,
+      market_total_spend_usd: 22_500_000,
+      market_total_impressions: 2_900_000_000,
+      sos_pct: 24.0,
+      sov_pct: 25.0,
+      efficiency_gap_pp: 1.0,
+      active_creatives: 12,
+      verified_brand_assets: 12,
+      total_brand_assets: 12,
+      brand_audit_coverage_pct: 100,
+      portfolio_verified_assets: 49,
+      portfolio_total_assets: 50,
+      portfolio_audit_coverage_pct: 98,
+      fatigued_count: 7,
+      wearout_spend_at_risk_usd: 21_500,
+      youtube_breakouts_count: 2,
+      top_breakout_velocity_x: 4.1,
+      as_of_date: '2026-11-24',
+    },
+  });
+  assert.equal(ovSingle.brand_highlight?.brand_id, 'porsche');
+  assert.equal(ovSingle.brand_highlight?.country_name, 'France');
+  assert.equal(ovSingle.brand_highlight?.sos_pct, 24.0);
+
+  const borderlineFatigue = adaptCreativeItem({
+    asset_id: 'crit_56',
+    matched_brand_id: 'BMW',
+    belongs_to_brand: true,
+    country_name: 'France',
+    wearout_score: 0.56,
+    impression_decay_ratio: 0.44,
+    is_fatigued: true,
+    spend_usd: 125_000,
+    impressions: 4_500_000,
+  });
+  assert.equal(borderlineFatigue.fatigue_status, 'critical');
+  assert.equal(borderlineFatigue.spend_usd, 125_000);
+  assert.equal(borderlineFatigue.country, 'France');
+
+  // Verify K=2 co-mention alerts with focal_brand_id="BMW,Audi" keep distinct 1/K brand_id rows
+  const comentionThemes = adaptThemesResponse(
+    {
+      sos_sov: {
+        country_iso: 'DE',
+        country_name: 'Germany',
+        total_spend_usd: 1000,
+        total_impressions: 10000,
+        audit_coverage_pct: 98,
+        brands: [],
+      },
+      themes_and_fatigue: {
+        category_hhi: 1500,
+        hhi_concentration: 'Competitive',
+        themes: [],
+        jaccard_overlaps: [],
+        scatter_points: [],
+        fatigue_alerts: [
+          {
+            asset_id: '4f0fb65f',
+            brand_id: 'BMW',
+            focal_brand_id: 'BMW,Audi',
+            channel_group: 'meta',
+            active_weeks: 10,
+            spend_usd: 100_000,
+            wearout_score: 0.6,
+            is_fatigued: true,
+          },
+          {
+            asset_id: '4f0fb65f',
+            brand_id: 'Audi',
+            focal_brand_id: 'BMW,Audi',
+            channel_group: 'meta',
+            active_weeks: 10,
+            spend_usd: 100_000,
+            wearout_score: 0.6,
+            is_fatigued: true,
+          },
+        ],
+      },
+    },
+    'all'
+  );
+  assert.deepEqual(
+    comentionThemes.themes_and_fatigue.fatigue_alerts.map((a) => a.brand_id),
+    ['bmw', 'audi']
+  );
+
+  const mmmFr = adaptMmmResponse({
+    requested_scope: { brand_id: 'Porsche', country_iso: 'FR' },
+    artifact_scope: { brand_id: 'Porsche', country_iso: 'DE', used_fallback_scope: true },
+    panel_type: 'conversions',
+    roas_claim_blocked: false,
+    roi_label: 'incremental_roas',
+    disclaimer: '',
+    channels: {},
+    theme_attribution: [],
+    ladder_comparison: [],
+    simulation: {
+      baseline_total_spend_usd: 50_000,
+      simulated_total_spend_usd: 50_000,
+      baseline_total_contribution: 300,
+      simulated_total_contribution: 300,
+      expected_outcome_lift_pct: 0,
+      channels: [],
+    },
+  });
+  assert.equal(mmmFr.country, 'France');
+  assert.equal(mmmFr.artifact_scope?.used_fallback_scope, true);
+
+  assert.equal(
+    inferVideoThemeLabel('BMW Neue Klasse iX3: 800V Charging & Real-World Autobahn Range', 'bmw'),
+    'EV Range & Charging Infrastructure'
+  );
+  assert.equal(
+    inferVideoThemeLabel('RS e-tron GT performance: Active Suspension Cornering Breakdown', 'audi'),
+    'Audi Motorsport & Track Heritage'
+  );
+  assert.equal(
+    inferVideoThemeLabel('DRIVE PILOT Level 3 Highway Handover Explained for DE Drivers', 'mercedes'),
+    'Autonomous & ADAS Safety Tech'
+  );
+  assert.equal(
+    inferVideoThemeLabel('One Man One Engine: Affalterbach Handcrafted Assembly Tour', 'mercedes'),
+    'Mercedes-Benz Bespoke Cabin Craftsmanship'
+  );
+
+  const originalFetch = globalThis.fetch;
+  let capturedStreamBody: Record<string, unknown> = {};
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    capturedStreamBody = JSON.parse(String(init?.body ?? '{}'));
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            'data: {"content":{"parts":[{"text":"Scoped answer"}]}}\n\n'
+          )
+        );
+        controller.close();
+      },
+    });
+    return new Response(stream, { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    await streamCopilotQuery({
+      message: 'Compare SOS vs SOV',
+      user_id: 'portal-analyst',
+      session_id: 'portal-abc',
+      my_brand_id: 'porsche',
+      portal_context: {
+        my_brand_id: 'Porsche',
+        country: 'France',
+        start_month: '2026-01',
+        end_month: '2026-12',
+        active_route: '/themes',
+      },
+      onChunk: () => {},
+    });
+    assert.deepEqual(capturedStreamBody.portal_context, {
+      my_brand_id: 'Porsche',
+      country: 'France',
+      start_month: '2026-01',
+      end_month: '2026-12',
+      active_route: '/themes',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

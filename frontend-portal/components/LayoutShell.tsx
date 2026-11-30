@@ -16,7 +16,15 @@ import {
   X,
 } from "lucide-react";
 import { usePortal, type RoutePath } from "@/context/PortalContext";
-import { BRAND_CATALOG, BRAND_LIST, type BrandId } from "@/lib/types";
+import {
+  BRAND_CATALOG,
+  BRAND_LIST,
+  COUNTRY_LIST,
+  DATE_PRESET_LIST,
+  type BrandId,
+  type CountryName,
+  type DatePresetId,
+} from "@/lib/types";
 
 interface NavItem {
   path: RoutePath;
@@ -75,6 +83,10 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   const {
     myBrandId,
     setMyBrandId,
+    country,
+    setCountry,
+    datePreset,
+    setDatePreset,
     theme,
     toggleTheme,
     sidebarCollapsed,
@@ -189,7 +201,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           </Link>
           {!compact && (
             <div className="mt-3 px-2.5 text-xs text-zinc-500 dark:text-zinc-400">
-              EU Auto · DE / UK / FR
+              {country} Automotive
             </div>
           )}
         </div>
@@ -258,7 +270,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0 flex-wrap justify-end">
             {/* Live Background Copilot Streaming Indicator */}
             {isStreaming && (
               <Link
@@ -280,16 +292,15 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             )}
 
             {/* Global My Brand (1st-Party) Selector */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <label
                 htmlFor="global-my-brand-select"
-                className="hidden md:inline text-xs font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
+                className="sr-only md:not-sr-only text-xs font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
               >
                 My Brand (1st-Party)
               </label>
               <select
                 id="global-my-brand-select"
-                aria-label="My Brand (1st-Party)"
                 value={myBrandId}
                 onChange={(e) => setMyBrandId(e.target.value as BrandId)}
                 className="h-8 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 cursor-pointer"
@@ -297,6 +308,52 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
                 {BRAND_LIST.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Global Market Selector */}
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="global-market-select"
+                className="sr-only md:not-sr-only text-xs font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
+              >
+                Market
+              </label>
+              <select
+                id="global-market-select"
+                value={country}
+                onChange={(e) => setCountry(e.target.value as CountryName)}
+                className="h-8 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 cursor-pointer"
+              >
+                {COUNTRY_LIST.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Global Paid Telemetry Period Selector */}
+            <div className="flex items-center gap-1.5">
+              <label
+                htmlFor="global-period-select"
+                className="sr-only md:not-sr-only text-xs font-medium text-zinc-500 dark:text-zinc-400 whitespace-nowrap"
+              >
+                Period
+              </label>
+              <select
+                id="global-period-select"
+                value={datePreset}
+                onChange={(e) => setDatePreset(e.target.value as DatePresetId)}
+                aria-description="Applies to Market and Copilot paid telemetry"
+                title="Applies to Market & Copilot paid telemetry"
+                className="h-8 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100 cursor-pointer"
+              >
+                {DATE_PRESET_LIST.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
                   </option>
                 ))}
               </select>

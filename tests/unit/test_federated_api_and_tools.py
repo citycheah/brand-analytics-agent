@@ -69,6 +69,12 @@ def test_federated_tools_read_lakehouse_and_enforce_guardrails(
 
     unverified_creatives = inspect_creative_evidence(brand_id="Unverified / Other", limit=10)
     assert unverified_creatives["status"] == "success"
+    assert unverified_creatives["count"] >= 1
+    assert all(not it.get("belongs_to_brand") for it in unverified_creatives["items"])
+
+    unknown_brand_sos = query_federated_sos_sov(brand_ids=["BMW", "UnknownOEM"], country="Germany")
+    assert unknown_brand_sos["status"] == "success"
+    assert len(unknown_brand_sos["brands"]) == 1
 
     mmm_baseline = run_mmm_what_if_simulation(brand_id="BMW", country="Germany", optimize=False)
     assert mmm_baseline["status"] == "success"
@@ -322,3 +328,46 @@ def test_standalone_configs_resolve_bundled_lakehouse_and_velocity(
     assert lakehouse_dir.exists()
     assert velocity_dir == expected_root / "gold" / "velocity_artifacts"
     assert (velocity_dir / "velocity_scores.parquet").exists()
+
+
+@pytest.mark.asyncio
+async def test_portal_themes_date_window_comention_and_creatives_country_left_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert WORKSPACE_LAKEHOUSE.exists()
+    lakehouse = _copy_fixture_lakehouse(tmp_path)
+    monkeypatch.setenv("INTEL_LAKEHOUSE_DIR", str(lakehouse))
+    if WORKSPACE_VELOCITY.exists():
+        monkeypatch.setenv("VELOCITY_GOLD_DIR", str(WORKSPACE_VELOCITY))
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        th_2026 = await client.get(
+            "/api/v1/portal/themes",
+            params={"country": "Germany", "start_month": "2026-01", "end_month": "2026-12"},
+        )
+        assert th_2026.status_code == 200
+        th_json = th_2026.json()
+        assert th_json["sos_sov"]["date_window"]["month_count"] == 12
+        assert th_json["sos_sov"]["date_window"]["start_month"] == "2026-01"
+        assert th_json["sos_sov"]["date_window"]["end_month"] == "2026-12"
+        co = th_json["sos_sov"]["co_mention_summary"]
+        assert co["co_mention_occurrences"] > 0
+        assert co["attribution_rule"] == "1/K equal split"
+        fs = th_json["themes_and_fatigue"]["fatigue_summary"]
+        assert fs["total_alerts_evaluated"] >= len(th_json["themes_and_fatigue"]["fatigue_alerts"])
+        assert fs["total_fatigued_count"] > 0
+
+        cr_fr = await client.get(
+            "/api/v1/portal/creatives",
+            params={"country": "France", "limit": 100},
+        )
+        assert cr_fr.status_code == 200
+        items = cr_fr.json()["items"]
+        assert len(items) == 50
+        assert all(it["country_name"] == "France" for it in items)
+        verified_with_spend = [it for it in items if it.get("belongs_to_brand") and it.get("spend_usd") is not None]
+        assert len(verified_with_spend) > 0
+        unverified = [it for it in items if not it.get("belongs_to_brand")]
+        assert len(unverified) >= 1
+        assert unverified[0]["spend_usd"] is None

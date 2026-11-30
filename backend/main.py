@@ -23,6 +23,7 @@ from intel_core.schemas import OverrideFieldName, OverrideTargetType
 from pydantic import BaseModel, Field
 
 from brand_analytics_app.agent_runtime_app import agent_runtime
+from brand_analytics_app.portal_agent import portal_agent_runtime
 from brand_analytics_app.tools.federated_intel import (
     apply_creative_human_override,
     get_creative_themes_and_fatigue,
@@ -39,8 +40,9 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("backend_api")
 
 SSE_HEARTBEAT_INTERVAL = 15  # seconds between heartbeat comments when idle
+PORTAL_SESSION_PREFIX = "portal_ctx__"
 
-# Set up the Agent Runtime (initializes Model Client & Services)
+# Set up the Agent Runtimes (initializes Model Client & Services)
 try:
     agent_runtime.set_up()
     # Enable automatic session creation in the ADK runner
@@ -51,6 +53,16 @@ try:
     logger.info("[+] Successfully set up ADK Agent Engine runtime.")
 except Exception as e:
     logger.error(f"[-] Failed to set up ADK Agent Engine runtime: {e}")
+
+try:
+    portal_agent_runtime.set_up()
+    portal_runner = portal_agent_runtime._tmpl_attrs.get("runner")
+    if portal_runner:
+        portal_runner.auto_create_session = True
+        logger.info("[+] Enabled auto_create_session in Portal Copilot runner.")
+    logger.info("[+] Successfully set up Portal Executive Copilot runtime.")
+except Exception as e:
+    logger.error(f"[-] Failed to set up Portal Executive Copilot runtime: {e}")
 
 app = FastAPI(
     title="Brand Analytics Agent API",
@@ -88,24 +100,66 @@ class MmmSimulateRequest(BaseModel):
     panel_type: str = "conversions"
 
 
+class PortalStreamContext(BaseModel):
+    my_brand_id: str | None = None
+    country: str | None = None
+    start_month: str | None = None
+    end_month: str | None = None
+    active_route: str | None = None
+
+
 class StreamQueryRequest(BaseModel):
     message: str = Field(..., description="The query string to send to the agent.")
     user_id: str = Field("production-user", description="Identifies the calling user.")
     session_id: str | None = Field(
         None, description="Optional conversation session ID to persist history."
     )
+    portal_context: PortalStreamContext | None = Field(
+        None,
+        description="Optional Portal UI filter context; routes to isolated PortalExecutiveCopilotAgent when provided.",
+    )
 
 
 active_sessions: set[str] = set()
 
 
+def _format_portal_prefixed_message(message: str, ctx: PortalStreamContext) -> str:
+    brand = ctx.my_brand_id or "BMW"
+    country = ctx.country or "Germany"
+    if ctx.start_month or ctx.end_month:
+        window = f"{ctx.start_month or '2024-01'}..{ctx.end_month or '2026-12'}"
+    else:
+        window = "2024-01..2026-12"
+    route = ctx.active_route or "/"
+    header = (
+        f"[Active Portal Context: 1st-Party Brand={brand}, Market={country}, "
+        f"Date Window={window}, Active Tab={route}]"
+    )
+    return f"{header}\n\n{message}"
+
+
 @app.post("/query/stream")
 async def query_stream(request: StreamQueryRequest):
     """Streams responses from the agent back to the client using Server-Sent Events (SSE)."""
-    if request.session_id:
-        if request.session_id in active_sessions:
+    if request.portal_context is None:
+        if request.session_id and request.session_id.startswith(PORTAL_SESSION_PREFIX):
+            raise HTTPException(status_code=400, detail="Reserved portal session prefix.")
+        target_runtime = agent_runtime
+        effective_session_id = request.session_id
+        effective_message = request.message
+    else:
+        target_runtime = portal_agent_runtime
+        effective_session_id = (
+            f"{PORTAL_SESSION_PREFIX}{request.session_id}" if request.session_id else None
+        )
+        effective_message = _format_portal_prefixed_message(
+            request.message, request.portal_context
+        )
+
+    if effective_session_id:
+        if effective_session_id in active_sessions:
             logger.warning(
-                f"[!] Rejected concurrent query for active session_id: {request.session_id}"
+                f"[!] Rejected concurrent query for active session_id: {effective_session_id}"
             )
             from fastapi.responses import JSONResponse
 
@@ -115,10 +169,11 @@ async def query_stream(request: StreamQueryRequest):
                     "detail": "Session is currently busy processing a previous request."
                 },
             )
-        active_sessions.add(request.session_id)
+        active_sessions.add(effective_session_id)
 
     logger.info(
-        f"[*] Stream query received: {request.message[:50]}... | session_id: {request.session_id}"
+        f"[*] Stream query received ({'portal' if request.portal_context else 'standalone'}): "
+        f"{request.message[:50]}... | session_id: {effective_session_id}"
     )
 
     async def sse_event_generator():
@@ -127,18 +182,18 @@ async def query_stream(request: StreamQueryRequest):
 
         async def consume_events():
             try:
-                async for event in agent_runtime.async_stream_query(
-                    message=request.message,
+                async for event in target_runtime.async_stream_query(
+                    message=effective_message,
                     user_id=request.user_id,
-                    session_id=request.session_id,
+                    session_id=effective_session_id,
                 ):
                     await queue.put(("event", event))
             except Exception as e:
                 logger.error(f"[-] Error during agent execution: {e}", exc_info=True)
                 await queue.put(("error", e))
             finally:
-                if request.session_id:
-                    active_sessions.discard(request.session_id)
+                if effective_session_id:
+                    active_sessions.discard(effective_session_id)
                 await queue.put(("done", None))
 
         task = asyncio.create_task(consume_events())
@@ -165,6 +220,9 @@ async def query_stream(request: StreamQueryRequest):
                     yield ": heartbeat\n\n"
         finally:
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if effective_session_id:
+                active_sessions.discard(effective_session_id)
 
     return StreamingResponse(sse_event_generator(), media_type="text/event-stream")
 
@@ -220,16 +278,41 @@ async def simulate_mmm_budget(request: MmmSimulateRequest):
 
 
 @app.get("/api/v1/portal/overview")
-async def portal_overview():
+async def portal_overview(
+    country: str = "Germany",
+    brand_id: str = "BMW",
+    start_month: str | None = None,
+    end_month: str | None = None,
+):
     """Returns executive KPIs across SOS/SOV, Themes, MMM, Velocity, Drift, and Audit Coverage."""
-    return get_portal_overview()
+    return get_portal_overview(
+        country=country,
+        brand_id=brand_id,
+        start_month=start_month,
+        end_month=end_month,
+    )
 
 
 @app.get("/api/v1/portal/themes")
-async def portal_themes(country: str = "Germany", brand_id: str | None = None):
+async def portal_themes(
+    country: str = "Germany",
+    brand_id: str | None = None,
+    start_month: str | None = None,
+    end_month: str | None = None,
+):
     """Returns SOS/SOV tables, HHI, Jaccard overlap, UMAP scatter coordinates, and fatigue flags."""
-    sos_sov = query_federated_sos_sov(country=country)
-    themes = get_creative_themes_and_fatigue(country=country, brand_id=brand_id)
+    sos_sov = query_federated_sos_sov(
+        country=country,
+        start_month=start_month,
+        end_month=end_month,
+    )
+    themes = get_creative_themes_and_fatigue(
+        country=country,
+        brand_id=brand_id,
+        start_month=start_month,
+        end_month=end_month,
+        fatigue_limit=None,
+    )
     return {"sos_sov": sos_sov, "themes_and_fatigue": themes}
 
 
@@ -238,8 +321,9 @@ async def portal_creatives(
     asset_id: str | None = None,
     brand_id: str | None = None,
     hook_type: str | None = None,
+    country: str | None = None,
     only_overridden: bool = False,
-    limit: int = 24,
+    limit: int = 100,
 ):
     """Returns live DuckDB creative dissections overlaid with atomic HITL overrides."""
     return inspect_creative_evidence(
@@ -248,6 +332,7 @@ async def portal_creatives(
         hook_type=hook_type,
         only_overridden=only_overridden,
         limit=limit,
+        country=country,
     )
 
 

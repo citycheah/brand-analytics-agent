@@ -1,6 +1,13 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Check,
@@ -22,6 +29,8 @@ import {
   type AuditSummary,
   type BrandFilterValue,
   type CreativeItem,
+  type CtaBandFilter,
+  type FatigueRiskFilter,
   type HookType,
   type OverrideResponse,
 } from "@/lib/types";
@@ -87,6 +96,25 @@ function parseUrlBrandFilter(raw: string | null): CreativesBrandFilter {
   return mapped === "Unverified / Other" ? "Unverified / Other" : mapped;
 }
 
+function parseUrlFatigueFilter(raw: string | null): FatigueRiskFilter {
+  if (
+    raw === "at_risk" ||
+    raw === "critical" ||
+    raw === "warning" ||
+    raw === "healthy"
+  ) {
+    return raw;
+  }
+  return "all";
+}
+
+function parseUrlCtaFilter(raw: string | null): CtaBandFilter {
+  if (raw === "weak" || raw === "moderate" || raw === "strong") {
+    return raw;
+  }
+  return "all";
+}
+
 export default function CreativesPage() {
   return (
     <Suspense
@@ -103,18 +131,27 @@ export default function CreativesPage() {
 }
 
 function CreativesContent() {
-  const { myBrandId, bumpAuditVersion } = usePortal();
+  const { myBrandId, country, bumpAuditVersion } = usePortal();
   const router = useRouter();
   const searchParams = useSearchParams();
 
   const urlAsset = searchParams.get("asset_id") ?? "";
   const urlBrand = searchParams.get("brand_id");
+  const urlFatigue = searchParams.get("fatigue_status");
+  const urlCta = searchParams.get("cta_band");
 
   const [assetQuery, setAssetQuery] = useState(urlAsset);
   const [brandFilter, setBrandFilter] = useState<CreativesBrandFilter>(() =>
     parseUrlBrandFilter(urlBrand)
   );
   const [hookFilter, setHookFilter] = useState<HookType | "all">("all");
+  const [marketScope, setMarketScope] = useState<"active" | "all">("active");
+  const [fatigueFilter, setFatigueFilter] = useState<FatigueRiskFilter>(() =>
+    parseUrlFatigueFilter(urlFatigue)
+  );
+  const [ctaFilter, setCtaFilter] = useState<CtaBandFilter>(() =>
+    parseUrlCtaFilter(urlCta)
+  );
   const [onlyOverridden, setOnlyOverridden] = useState(false);
 
   const [auditSummary, setAuditSummary] = useState<AuditSummary | null>(null);
@@ -132,7 +169,34 @@ function CreativesContent() {
   useEffect(() => {
     setAssetQuery(urlAsset);
     setBrandFilter(parseUrlBrandFilter(urlBrand));
-  }, [urlAsset, urlBrand]);
+    setFatigueFilter(parseUrlFatigueFilter(urlFatigue));
+    setCtaFilter(parseUrlCtaFilter(urlCta));
+  }, [urlAsset, urlBrand, urlFatigue, urlCta]);
+
+  const syncUrlParams = useCallback(
+    (next: {
+      asset?: string;
+      brand?: CreativesBrandFilter;
+      fatigue?: FatigueRiskFilter;
+      cta?: CtaBandFilter;
+    }) => {
+      const a = next.asset !== undefined ? next.asset : assetQuery;
+      const b = next.brand !== undefined ? next.brand : brandFilter;
+      const f = next.fatigue !== undefined ? next.fatigue : fatigueFilter;
+      const c = next.cta !== undefined ? next.cta : ctaFilter;
+
+      const qs = new URLSearchParams();
+      if (a.trim()) qs.set("asset_id", a.trim());
+      if (b !== "all") qs.set("brand_id", b);
+      if (f !== "all") qs.set("fatigue_status", f);
+      if (c !== "all") qs.set("cta_band", c);
+      const queryStr = qs.toString();
+      router.replace(queryStr ? `/creatives?${queryStr}` : "/creatives", {
+        scroll: false,
+      });
+    },
+    [assetQuery, brandFilter, fatigueFilter, ctaFilter, router]
+  );
 
   const loadCreatives = useCallback(async () => {
     const reqId = ++latestRequestRef.current;
@@ -143,8 +207,9 @@ function CreativesContent() {
         asset_id: assetQuery || undefined,
         brand_id: brandFilter,
         hook_type: hookFilter,
+        country: marketScope === "active" ? country : undefined,
         only_overridden: onlyOverridden,
-        limit: 24,
+        limit: 100,
       });
       if (reqId !== latestRequestRef.current) return;
       setAuditSummary(res.audit_summary);
@@ -159,7 +224,7 @@ function CreativesContent() {
         setLoading(false);
       }
     }
-  }, [assetQuery, brandFilter, hookFilter, onlyOverridden]);
+  }, [assetQuery, brandFilter, hookFilter, marketScope, country, onlyOverridden]);
 
   useEffect(() => {
     void loadCreatives();
@@ -167,6 +232,26 @@ function CreativesContent() {
       latestRequestRef.current += 1;
     };
   }, [loadCreatives]);
+
+  const visibleItems = useMemo(() => {
+    return items.filter((item) => {
+      if (fatigueFilter === "at_risk") {
+        if (
+          item.fatigue_status !== "critical" &&
+          item.fatigue_status !== "warning"
+        ) {
+          return false;
+        }
+      } else if (fatigueFilter !== "all") {
+        if (item.fatigue_status !== fatigueFilter) return false;
+      }
+
+      if (ctaFilter === "weak" && item.cta_clarity_score > 2) return false;
+      if (ctaFilter === "moderate" && item.cta_clarity_score !== 3) return false;
+      if (ctaFilter === "strong" && item.cta_clarity_score < 4) return false;
+      return true;
+    });
+  }, [items, fatigueFilter, ctaFilter]);
 
   const handleOverrideApplied = (res: OverrideResponse) => {
     setAuditSummary(res.audit_summary);
@@ -181,12 +266,16 @@ function CreativesContent() {
       `Saved human override for #${res.updated_item.short_asset_id}${timing}.`
     );
     bumpAuditVersion();
+    void loadCreatives();
   };
 
   const clearAllFilters = () => {
     setAssetQuery("");
     setBrandFilter("all");
     setHookFilter("all");
+    setMarketScope("active");
+    setFatigueFilter("all");
+    setCtaFilter("all");
     setOnlyOverridden(false);
     if (searchParams.toString()) {
       router.replace("/creatives", { scroll: false });
@@ -194,8 +283,8 @@ function CreativesContent() {
   };
 
   const handleExportCreatives = () => {
-    if (items.length === 0) return;
-    const rows = items.map((r) => ({
+    if (visibleItems.length === 0) return;
+    const rows = visibleItems.map((r) => ({
       "Asset ID": r.asset_id,
       Brand: r.brand_name,
       Ownership:
@@ -287,120 +376,204 @@ function CreativesContent() {
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-3">
-        {/* Asset ID Search */}
-        <div className="relative flex-1 min-w-[210px] max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-400" />
-          <label htmlFor="creatives-asset-search" className="sr-only">
-            Filter by asset ID
+      {/* Filter Bar wrapped in <search> */}
+      <search aria-label="Filter ad creatives">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Asset ID Search */}
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-400" />
+            <label htmlFor="creatives-asset-search" className="sr-only">
+              Filter by asset ID
+            </label>
+            <input
+              id="creatives-asset-search"
+              type="search"
+              value={assetQuery}
+              onChange={(e) => {
+                setAssetQuery(e.target.value);
+              }}
+              onBlur={() => {
+                syncUrlParams({ asset: assetQuery });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  syncUrlParams({ asset: assetQuery });
+                }
+              }}
+              placeholder="Filter asset_id (exact or short suffix)..."
+              className="w-full h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-8 pr-8 text-xs text-zinc-900 placeholder:text-zinc-400 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+            />
+            {assetQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAssetQuery("");
+                  syncUrlParams({ asset: "" });
+                }}
+                aria-label="Clear asset filter"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Market Scope Toggle */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="creatives-market-scope" className="sr-only">
+              Market Scope
+            </label>
+            <select
+              id="creatives-market-scope"
+              value={marketScope}
+              onChange={(e) =>
+                setMarketScope(e.target.value as "active" | "all")
+              }
+              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+            >
+              <option value="active">Active Market ({country})</option>
+              <option value="all">All Markets (EU)</option>
+            </select>
+          </div>
+
+          {/* Brand Filter */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="creatives-brand-filter" className="sr-only">
+              Brand Filter
+            </label>
+            <select
+              id="creatives-brand-filter"
+              value={brandFilter}
+              onChange={(e) => {
+                const next = e.target.value as CreativesBrandFilter;
+                setBrandFilter(next);
+                syncUrlParams({ brand: next });
+              }}
+              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+            >
+              <option value="all">All Brands</option>
+              {BRAND_LIST.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.id === myBrandId ? "My Brand" : "Competitor"})
+                </option>
+              ))}
+              <option value="Unverified / Other">Unverified / Other</option>
+            </select>
+          </div>
+
+          {/* Canonical Opening Hook Filter */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="creatives-hook-filter" className="sr-only">
+              Opening Hook Filter
+            </label>
+            <select
+              id="creatives-hook-filter"
+              value={hookFilter}
+              onChange={(e) => setHookFilter(e.target.value as HookType | "all")}
+              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+            >
+              {HOOK_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Fatigue Risk Filter (#17) */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="creatives-fatigue-filter" className="sr-only">
+              Fatigue Risk Filter
+            </label>
+            <select
+              id="creatives-fatigue-filter"
+              value={fatigueFilter}
+              onChange={(e) => {
+                const next = e.target.value as FatigueRiskFilter;
+                setFatigueFilter(next);
+                syncUrlParams({ fatigue: next });
+              }}
+              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+            >
+              <option value="all">All Wearout States</option>
+              <option value="at_risk">At Risk (Critical + Warning)</option>
+              <option value="critical">Critical (&ge;56 wearout)</option>
+              <option value="warning">Warning (fatiguing)</option>
+              <option value="healthy">Healthy</option>
+            </select>
+          </div>
+
+          {/* CTA Clarity Filter (#17) */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="creatives-cta-filter" className="sr-only">
+              CTA Clarity Filter
+            </label>
+            <select
+              id="creatives-cta-filter"
+              value={ctaFilter}
+              onChange={(e) => {
+                const next = e.target.value as CtaBandFilter;
+                setCtaFilter(next);
+                syncUrlParams({ cta: next });
+              }}
+              className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
+            >
+              <option value="all">All CTA Clarity</option>
+              <option value="weak">Weak CTA (&le;2 / 5)</option>
+              <option value="moderate">Moderate CTA (3 / 5)</option>
+              <option value="strong">Strong CTA (4–5 / 5)</option>
+            </select>
+          </div>
+
+          {/* Overridden Only Toggle */}
+          <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={onlyOverridden}
+              onChange={(e) => setOnlyOverridden(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900"
+            />
+            <span>Overridden only</span>
           </label>
-          <input
-            id="creatives-asset-search"
-            type="text"
-            value={assetQuery}
-            onChange={(e) => setAssetQuery(e.target.value)}
-            placeholder="Filter asset_id (exact or short suffix)..."
-            className="w-full h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-8 pr-8 text-xs text-zinc-900 placeholder:text-zinc-400 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
-          />
-          {assetQuery && (
+
+          {(assetQuery ||
+            brandFilter !== "all" ||
+            hookFilter !== "all" ||
+            marketScope !== "active" ||
+            fatigueFilter !== "all" ||
+            ctaFilter !== "all" ||
+            onlyOverridden) && (
             <button
               type="button"
-              onClick={() => setAssetQuery("")}
-              aria-label="Clear asset filter"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+              onClick={clearAllFilters}
+              className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline"
             >
-              <X className="h-3.5 w-3.5" />
+              Reset filters
             </button>
           )}
+
+          <div className="ml-auto flex items-center gap-3 shrink-0">
+            <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+              {visibleItems.length}{" "}
+              {visibleItems.length === 1 ? "creative" : "creatives"}
+            </span>
+            <button
+              type="button"
+              onClick={handleExportCreatives}
+              disabled={loading || visibleItems.length === 0}
+              aria-label="Download CSV for Ad Creative Review"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              {exported ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>{exported ? "Exported" : "Download CSV"}</span>
+            </button>
+          </div>
         </div>
-
-        {/* Brand Filter */}
-        <div className="flex items-center gap-2">
-          <label htmlFor="creatives-brand-filter" className="sr-only">
-            Brand Filter
-          </label>
-          <select
-            id="creatives-brand-filter"
-            value={brandFilter}
-            onChange={(e) =>
-              setBrandFilter(e.target.value as CreativesBrandFilter)
-            }
-            className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
-          >
-            <option value="all">All Brands</option>
-            {BRAND_LIST.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({b.id === myBrandId ? "My Brand" : "Competitor"})
-              </option>
-            ))}
-            <option value="Unverified / Other">Unverified / Other</option>
-          </select>
-        </div>
-
-        {/* Canonical Opening Hook Filter */}
-        <div className="flex items-center gap-2">
-          <label htmlFor="creatives-hook-filter" className="sr-only">
-            Opening Hook Filter
-          </label>
-          <select
-            id="creatives-hook-filter"
-            value={hookFilter}
-            onChange={(e) => setHookFilter(e.target.value as HookType | "all")}
-            className="h-9 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-zinc-900 dark:focus:ring-zinc-100"
-          >
-            {HOOK_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Overridden Only Toggle */}
-        <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={onlyOverridden}
-            onChange={(e) => setOnlyOverridden(e.target.checked)}
-            className="h-3.5 w-3.5 rounded border-zinc-300 text-zinc-900 focus:ring-zinc-900"
-          />
-          <span>Overridden only</span>
-        </label>
-
-        {(assetQuery ||
-          brandFilter !== "all" ||
-          hookFilter !== "all" ||
-          onlyOverridden) && (
-          <button
-            type="button"
-            onClick={clearAllFilters}
-            className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 underline"
-          >
-            Reset filters
-          </button>
-        )}
-
-        <div className="ml-auto flex items-center gap-3 shrink-0">
-          <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-            {items.length} {items.length === 1 ? "creative" : "creatives"}
-          </span>
-          <button
-            type="button"
-            onClick={handleExportCreatives}
-            disabled={loading || items.length === 0}
-            aria-label="Download CSV for Ad Creative Review"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
-          >
-            {exported ? (
-              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <Download className="h-3.5 w-3.5" />
-            )}
-            <span>{exported ? "Exported" : "Download CSV"}</span>
-          </button>
-        </div>
-      </div>
+      </search>
 
       {statusMsg && (
         <div
@@ -438,14 +611,14 @@ function CreativesContent() {
             />
           ))}
         </div>
-      ) : items.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-10 text-center space-y-3">
           <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
             No creatives match your active filters.
           </p>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
-            Clear the asset search, opening hook filter, or overridden toggle to
-            view all EU automotive creatives.
+            Clear the asset search, fatigue risk, CTA clarity, opening hook, or
+            overridden toggle to view all EU automotive creatives.
           </p>
           <button
             type="button"
@@ -460,7 +633,7 @@ function CreativesContent() {
           data-testid="creatives-gallery-grid"
           className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5"
         >
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const playbook = classifyCreativePlaybook(item, myBrandId);
             const playbookBadgeStyle =
               playbook.tone === "emerald"

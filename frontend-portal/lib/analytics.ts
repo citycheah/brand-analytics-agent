@@ -2,11 +2,17 @@ import {
   BRAND_CATALOG,
   type BrandFilterValue,
   type BrandId,
+  type BrandSosSov,
   type CreativeItem,
+  type FatigueAlertItem,
+  type MarketShareProjection,
   type MmmChannelCurve,
   type MmmChannelKey,
   type MmmPanelType,
+  type MmmResponse,
+  type MmmScenarioId,
   type MmmSimulationChannelRow,
+  type MonthlySosSovPoint,
   type PortalThemesResponse,
   type VelocityBreakoutItem,
 } from './types';
@@ -93,30 +99,89 @@ export function matchesBrandOrSubBrand(
   return meta.subBrands.some((sb) => haystacks.includes(sb.toLowerCase()));
 }
 
+export interface SosSovTrendRow {
+  period: string;
+  label: string;
+  bmw_sos?: number;
+  bmw_sov?: number;
+  mercedes_sos?: number;
+  mercedes_sov?: number;
+  audi_sos?: number;
+  audi_sov?: number;
+  porsche_sos?: number;
+  porsche_sov?: number;
+}
+
+export interface FatigueYoutubeBridge {
+  label: string;
+  subLabel: string;
+  targetPath: string;
+  matchedBreakout?: VelocityBreakoutItem;
+}
+
+export interface MmmScenarioResolution {
+  label: string;
+  targetBudgetUsd: number;
+  optimize: boolean;
+  proposedSpendByChannel?: Record<MmmChannelKey, number>;
+}
+
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatPeriodLabel(
+  periodKey: string,
+  granularity: 'monthly' | 'quarterly'
+): string {
+  if (granularity === 'quarterly') {
+    return periodKey.replace('-', ' ');
+  }
+  const [y, m] = periodKey.split('-');
+  const monthIdx = Number(m) - 1;
+  if (!y || Number.isNaN(monthIdx) || monthIdx < 0 || monthIdx > 11) {
+    return periodKey;
+  }
+  return `${SHORT_MONTH_NAMES[monthIdx]} ${y.slice(-2)}`;
+}
+
 /**
  * Computes the 3 executive Decision Brief cards for Step 2 (Market Share & Themes).
- * Never hardcodes a single competitor when "All Brands" is selected.
  */
 export function buildDecisionBrief(
   data: PortalThemesResponse,
   myBrandId: BrandId,
-  selectedBrandFilter: BrandFilterValue,
-  breakouts: VelocityBreakoutItem[]
+  _selectedBrandFilter: BrandFilterValue,
+  _breakouts: VelocityBreakoutItem[]
 ): DecisionBriefCard[] {
   const brands = data.sos_sov.brands;
   if (brands.length === 0) {
     return [];
   }
 
-  const myBrandRow = brands.find((b) => b.brand_id === myBrandId) ?? brands[0];
-  const competitors = brands
-    .filter((b) => b.brand_id !== myBrandId)
-    .sort((a, b) => b.spend_usd - a.spend_usd);
-
-  const focalCompetitor =
-    (selectedBrandFilter !== 'all' && selectedBrandFilter !== myBrandId
-      ? brands.find((b) => b.brand_id === selectedBrandFilter) ?? competitors[0]
-      : competitors[0]) ?? myBrandRow;
+  const rankedBrands = [...brands].sort((a, b) => b.spend_usd - a.spend_usd);
+  const myBrandRow =
+    rankedBrands.find((b) => b.brand_id === myBrandId) ?? rankedBrands[0];
+  const myRank = Math.max(
+    1,
+    rankedBrands.findIndex((b) => b.brand_id === myBrandRow.brand_id) + 1
+  );
+  const competitors = rankedBrands.filter(
+    (b) => b.brand_id !== myBrandRow.brand_id
+  );
+  const focalCompetitor = competitors[0] ?? myBrandRow;
+  const focalRole = myRank === 1 ? '#2 Challenger' : '#1 Spend Leader';
 
   const myGap = myBrandRow.sov_pct - myBrandRow.sos_pct;
   const stanceTone: 'emerald' | 'amber' | 'rose' =
@@ -124,76 +189,388 @@ export function buildDecisionBrief(
 
   const stanceCard: DecisionBriefCard = {
     id: 'stance',
-    title: `${myBrandRow.brand_name} vs. ${focalCompetitor.brand_name} Stance`,
-    headline:
-      myGap >= 0
-        ? `Voice efficiency lead of +${myGap.toFixed(1)} pp in ${data.sos_sov.country_name}`
-        : `Under-indexed SOV by ${Math.abs(myGap).toFixed(1)} pp vs. Spend Share`,
-    detail: `${myBrandRow.brand_name} holds ${myBrandRow.sos_pct.toFixed(1)}% SOS / ${myBrandRow.sov_pct.toFixed(1)}% SOV against ${
-      selectedBrandFilter === 'all' ? 'leading rival' : 'selected rival'
-    } ${focalCompetitor.brand_name} (${focalCompetitor.sos_pct.toFixed(1)}% SOS / ${focalCompetitor.sov_pct.toFixed(1)}% SOV).`,
+    title: `${myBrandRow.brand_name} vs. ${focalCompetitor.brand_name} (${focalRole})`,
+    headline: `Rank #${myRank} of ${rankedBrands.length} in ${data.sos_sov.country_name} · ${
+      myGap >= 0 ? 'Voice Efficiency Lead' : 'SOV Deficit'
+    }`,
+    detail: `${myBrandRow.brand_name} holds ${myBrandRow.sos_pct.toFixed(1)}% SOS / ${myBrandRow.sov_pct.toFixed(1)}% SOV vs. ${focalCompetitor.brand_name} (${focalCompetitor.sos_pct.toFixed(1)}% SOS / ${focalCompetitor.sov_pct.toFixed(1)}% SOV).`,
     tone: stanceTone,
     metricLabel: 'SOV − SOS Gap',
     metricValue: `${myGap >= 0 ? '+' : ''}${myGap.toFixed(1)} pp`,
   };
 
-  // Whitespace opportunity: highest whitespace_score theme where myBrand has low presence
-  const themesByWhitespace = [...data.themes_and_fatigue.themes].sort((a, b) => {
+  // Shared category theme opportunity (excludes rival brand-exclusive themes)
+  const myName = BRAND_CATALOG[myBrandId].name;
+  const brandPrefixRe = /^(BMW|Mercedes-Benz|Audi|Porsche)\s/i;
+  const sharedThemes = data.themes_and_fatigue.themes.filter(
+    (t) => !brandPrefixRe.test(t.theme_label)
+  );
+  const nonRivalThemes = data.themes_and_fatigue.themes.filter(
+    (t) => !brandPrefixRe.test(t.theme_label) || t.theme_label.startsWith(`${myName} `)
+  );
+  const candidateThemes =
+    sharedThemes.length > 0
+      ? sharedThemes
+      : nonRivalThemes.length > 0
+        ? nonRivalThemes
+        : data.themes_and_fatigue.themes;
+
+  const sortedThemes = [...candidateThemes].sort((a, b) => {
     const aMine = a.brand_counts[myBrandId] ?? 0;
     const bMine = b.brand_counts[myBrandId] ?? 0;
-    const aScore = a.whitespace_score - aMine * 4;
-    const bScore = b.whitespace_score - bMine * 4;
-    return bScore - aScore;
+    if (aMine !== bMine) return aMine - bMine;
+    return b.share_of_spend_pct - a.share_of_spend_pct;
   });
-  const topWhitespace = themesByWhitespace[0];
-  const matchingBreakouts = breakouts.filter((b) =>
-    matchesBrandOrSubBrand(b, selectedBrandFilter)
-  );
-  const topBreakout = matchingBreakouts[0] ?? breakouts[0];
+  const topOpportunity = sortedThemes[0];
 
   const whitespaceCard: DecisionBriefCard = {
     id: 'whitespace',
-    title: 'Uncontested Whitespace & Momentum',
-    headline: topWhitespace ? topWhitespace.theme_label : 'No whitespace theme detected',
-    detail: topWhitespace
-      ? `${topWhitespace.brand_counts[myBrandId] ?? 0} active ${myBrandRow.brand_name} creatives (${topWhitespace.share_of_spend_pct.toFixed(1)}% category SOS). Organic YouTube signal: ${
-          topBreakout
-            ? `${topBreakout.sub_brand_label} surging ${topBreakout.velocity_multiplier.toFixed(1)}x (${Math.round(topBreakout.breakout_probability * 100)}% prob).`
-            : 'steady baseline velocity.'
-        }`
-      : 'Expand market scope to detect emerging theme gaps.',
+    title: 'Category Theme Opportunity',
+    headline: topOpportunity
+      ? topOpportunity.theme_label
+      : 'No shared theme detected',
+    detail: topOpportunity
+      ? `Competitors invest ${formatCurrency(topOpportunity.total_spend_usd, true)} (${topOpportunity.share_of_spend_pct.toFixed(1)}% of ${data.sos_sov.country_name} spend) here; ${myBrandRow.brand_name} currently has ${topOpportunity.brand_counts[myBrandId] ?? 0} active ads.`
+      : 'Expand market or date scope to detect category theme opportunities.',
     tone: 'amber',
-    metricLabel: 'Whitespace Index',
-    metricValue: topWhitespace ? `${topWhitespace.whitespace_score}/100` : '—',
+    metricLabel: 'Category Share',
+    metricValue: topOpportunity
+      ? `${topOpportunity.share_of_spend_pct.toFixed(1)}% Market Spend`
+      : '—',
   };
 
-  // Wearout spend at risk filtered by selectedBrandFilter
-  const scopedFatigue = data.themes_and_fatigue.fatigue_alerts.filter((f) =>
-    selectedBrandFilter === 'all' ? true : f.brand_id === selectedBrandFilter
+  // Own-brand wearout spend at risk + secondary competitor window
+  const myUrgent = data.themes_and_fatigue.fatigue_alerts.filter(
+    (f) => f.brand_id === myBrandId && f.status !== 'healthy'
   );
-  const urgentAlerts = scopedFatigue.filter((f) => f.status !== 'healthy');
-  const criticalCount = scopedFatigue.filter((f) => f.status === 'critical').length;
-  const totalRiskSpend = urgentAlerts.reduce((acc, f) => acc + f.weekly_spend_at_risk_usd, 0);
-  const worstAlert = [...urgentAlerts].sort((a, b) => b.wearout_score - a.wearout_score)[0];
+  const myCriticalCount = myUrgent.filter((f) => f.status === 'critical').length;
+  const myRiskSpend = myUrgent.reduce(
+    (acc, f) => acc + f.weekly_spend_at_risk_usd,
+    0
+  );
+  const worstOwn = [...myUrgent].sort(
+    (a, b) => b.wearout_score - a.wearout_score
+  )[0];
+
+  const topRivalAlert = [...data.themes_and_fatigue.fatigue_alerts]
+    .filter((f) => f.brand_id !== myBrandId && f.status !== 'healthy')
+    .sort((a, b) => b.weekly_spend_at_risk_usd - a.weekly_spend_at_risk_usd)[0];
+
+  const ownDetail = worstOwn
+    ? `Top priority: #${worstOwn.short_asset_id} (${worstOwn.theme_label}) dropped ${Math.abs(
+        worstOwn.decay_pct
+      ).toFixed(0)}% from peak over ${worstOwn.active_weeks}w.`
+    : `${myBrandRow.brand_name} active rotation is holding impression decay within guardrails.`;
+  const rivalWindow = topRivalAlert
+    ? ` Competitor window: ${topRivalAlert.brand_name} has ${formatCurrency(topRivalAlert.weekly_spend_at_risk_usd, true)}/wk fatiguing in "${topRivalAlert.theme_label}".`
+    : '';
 
   const wearoutCard: DecisionBriefCard = {
     id: 'wearout',
-    title: 'Creative Wearout Spend at Risk',
+    title: `${myBrandRow.brand_name} Wearout Risk`,
     headline:
-      urgentAlerts.length > 0
-        ? `${formatCurrency(totalRiskSpend, true)}/wk across ${urgentAlerts.length} decaying ads`
-        : 'Zero urgent wearout alerts in current scope',
-    detail: worstAlert
-      ? `Most urgent: ${worstAlert.brand_name} #${worstAlert.short_asset_id} (${worstAlert.theme_label}) dropped ${Math.abs(
-          worstAlert.decay_pct
-        ).toFixed(0)}% from peak over ${worstAlert.active_weeks} weeks.`
-      : 'Active creative rotation cadence is keeping impression decay within guardrails.',
-    tone: criticalCount > 0 ? 'rose' : urgentAlerts.length > 0 ? 'amber' : 'emerald',
-    metricLabel: 'Critical Queue',
-    metricValue: `${criticalCount} critical / ${urgentAlerts.length} total`,
+      myUrgent.length > 0
+        ? `${formatCurrency(myRiskSpend, true)}/wk across ${myUrgent.length} ${myBrandRow.brand_name} decaying ads`
+        : `Zero urgent wearout alerts for ${myBrandRow.brand_name}`,
+    detail: `${ownDetail}${rivalWindow}`,
+    tone:
+      myCriticalCount > 0 ? 'rose' : myUrgent.length > 0 ? 'amber' : 'emerald',
+    metricLabel: 'My Brand Queue',
+    metricValue: `${myCriticalCount} critical / ${myUrgent.length} total`,
   };
 
   return [stanceCard, whitespaceCard, wearoutCard];
+}
+
+/**
+ * Aggregates monthly SOS/SOV series into monthly or quarterly chronological trend points
+ * using spend- and impression-weighted period totals (never averaged percentages).
+ */
+export function aggregateSosSovTrends(
+  monthlySeries: MonthlySosSovPoint[],
+  granularity: 'monthly' | 'quarterly'
+): SosSovTrendRow[] {
+  if (!monthlySeries.length) return [];
+
+  const buckets = new Map<
+    string,
+    {
+      totalSpend: number;
+      totalImpr: number;
+      byBrand: Partial<Record<BrandId, { spend: number; impr: number }>>;
+    }
+  >();
+
+  for (const pt of monthlySeries) {
+    const ym = String(pt.month_start ?? '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    let periodKey = ym;
+    if (granularity === 'quarterly') {
+      const year = ym.slice(0, 4);
+      const month = Number(ym.slice(5, 7));
+      const quarter = Math.floor((Math.max(1, month) - 1) / 3) + 1;
+      periodKey = `${year}-Q${quarter}`;
+    }
+
+    const bucket = buckets.get(periodKey) ?? {
+      totalSpend: 0,
+      totalImpr: 0,
+      byBrand: {},
+    };
+    const spend = Number(pt.spend_usd ?? 0);
+    const impr = Number(pt.impressions ?? 0);
+    bucket.totalSpend += spend;
+    bucket.totalImpr += impr;
+    const prev = bucket.byBrand[pt.brand_id] ?? { spend: 0, impr: 0 };
+    prev.spend += spend;
+    prev.impr += impr;
+    bucket.byBrand[pt.brand_id] = prev;
+    buckets.set(periodKey, bucket);
+  }
+
+  return Array.from(buckets.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([period, bucket]) => {
+      const row: SosSovTrendRow = {
+        period,
+        label: formatPeriodLabel(period, granularity),
+      };
+      const brands: BrandId[] = ['bmw', 'mercedes', 'audi', 'porsche'];
+      for (const bid of brands) {
+        const entry = bucket.byBrand[bid];
+        if (!entry) continue;
+        const sos =
+          bucket.totalSpend > 0
+            ? Number(((100 * entry.spend) / bucket.totalSpend).toFixed(1))
+            : 0;
+        const sov =
+          bucket.totalImpr > 0
+            ? Number(((100 * entry.impr) / bucket.totalImpr).toFixed(1))
+            : 0;
+        row[`${bid}_sos`] = sos;
+        row[`${bid}_sov`] = sov;
+      }
+      return row;
+    });
+}
+
+/**
+ * Pairs a fatigued paid creative alert with the strongest matching EU-Wide organic YouTube signal.
+ */
+export function pairFatigueWithYoutubeSignal(
+  alert: FatigueAlertItem,
+  breakouts: VelocityBreakoutItem[],
+  myBrandId: BrandId
+): FatigueYoutubeBridge {
+  const brandBreakouts = breakouts
+    .filter((b) => b.brand_id === alert.brand_id)
+    .sort((a, b) => b.velocity_multiplier - a.velocity_multiplier);
+
+  const exactTheme = brandBreakouts.find(
+    (b) => b.theme_label === alert.theme_label
+  );
+  const matched = exactTheme ?? brandBreakouts[0];
+  const isOwn = alert.brand_id === myBrandId;
+
+  if (isOwn) {
+    if (matched) {
+      return {
+        label: `Refresh Hook (${matched.velocity_multiplier.toFixed(1)}x YT)`,
+        subLabel: matched.title,
+        targetPath: `/creatives?brand_id=${myBrandId}&fatigue_status=at_risk`,
+        matchedBreakout: matched,
+      };
+    }
+    return {
+      label: 'Audit Fatigued Hook',
+      subLabel: `Inspect ${alert.theme_label} creatives`,
+      targetPath: `/creatives?brand_id=${myBrandId}&fatigue_status=at_risk`,
+    };
+  }
+
+  return {
+    label: 'Counter Rival Decay',
+    subLabel: matched
+      ? `${alert.brand_name} ${matched.velocity_multiplier.toFixed(1)}x YT signal`
+      : `${alert.brand_name} decaying in ${alert.theme_label}`,
+    targetPath: `/creatives?brand_id=${myBrandId}`,
+    matchedBreakout: matched,
+  };
+}
+
+/**
+ * Projects market SOS% and constant-CPM directional SOV% from MMM spend scaling (m = S_sim / S_base).
+ */
+export function projectMarketShareFromMmm(
+  mmmBaselineWeeklyUsd: number,
+  mmmSimulatedWeeklyUsd: number,
+  sosSovBrands: BrandSosSov[],
+  myBrandId: BrandId
+): MarketShareProjection | null {
+  const myBrand = sosSovBrands.find((b) => b.brand_id === myBrandId);
+  if (!myBrand) return null;
+
+  const totalSpend = sosSovBrands.reduce((acc, b) => acc + b.spend_usd, 0);
+  const totalImpr = sosSovBrands.reduce((acc, b) => acc + b.impressions, 0);
+  if (totalSpend <= 0 || totalImpr <= 0) return null;
+
+  const baselineSosPct = Number(myBrand.sos_pct.toFixed(1));
+  const baselineSovPct = Number(myBrand.sov_pct.toFixed(1));
+  const m =
+    mmmBaselineWeeklyUsd > 0 && mmmSimulatedWeeklyUsd >= 0
+      ? mmmSimulatedWeeklyUsd / mmmBaselineWeeklyUsd
+      : 1.0;
+
+  if (Math.abs(m - 1.0) < 1e-6) {
+    return {
+      baselineSosPct,
+      projectedSosPct: baselineSosPct,
+      sosDeltaPp: 0,
+      baselineSovPct,
+      estimatedSovPct: baselineSovPct,
+      sovDeltaPp: 0,
+    };
+  }
+
+  const rivalSpend = Math.max(0, totalSpend - myBrand.spend_usd);
+  const rivalImpr = Math.max(0, totalImpr - myBrand.impressions);
+  const simBrandSpend = myBrand.spend_usd * m;
+  const simBrandImpr = myBrand.impressions * m;
+
+  const projectedSosPct = Number(
+    ((100 * simBrandSpend) / Math.max(1, simBrandSpend + rivalSpend)).toFixed(1)
+  );
+  const estimatedSovPct = Number(
+    ((100 * simBrandImpr) / Math.max(1, simBrandImpr + rivalImpr)).toFixed(1)
+  );
+
+  return {
+    baselineSosPct,
+    projectedSosPct,
+    sosDeltaPp: Number((projectedSosPct - baselineSosPct).toFixed(1)),
+    baselineSovPct,
+    estimatedSovPct,
+    sovDeltaPp: Number((estimatedSovPct - baselineSovPct).toFixed(1)),
+  };
+}
+
+/**
+ * Resolves the 3 strategic MMM scenarios deterministically into weekly budgets or channel allocations.
+ */
+export function resolveMmmScenario(
+  scenarioId: MmmScenarioId,
+  mmmData: MmmResponse,
+  sosSovBrands: BrandSosSov[],
+  myBrandId: BrandId
+): MmmScenarioResolution {
+  const channelKeys = Object.keys(mmmData.channels) as MmmChannelKey[];
+  const round500 = (val: number) => Math.round(val / 500) * 500;
+  const baselineTotal =
+    mmmData.simulation.baseline_total_spend_usd ||
+    channelKeys.reduce(
+      (acc, k) => acc + (mmmData.channels[k]?.baseline_spend_usd ?? 0),
+      0
+    );
+
+  if (scenarioId === 'close_sov_gap') {
+    const sorted = [...sosSovBrands].sort((a, b) => b.spend_usd - a.spend_usd);
+    const leader = sorted[0];
+    const myBrand = sorted.find((b) => b.brand_id === myBrandId);
+    const minTotal = channelKeys.reduce(
+      (acc, k) => acc + (mmmData.channels[k]?.min_spend_usd ?? 0),
+      0
+    );
+    const maxTotal = channelKeys.reduce(
+      (acc, k) => acc + (mmmData.channels[k]?.max_spend_usd ?? 0),
+      0
+    );
+    const ratio =
+      !leader || !myBrand
+        ? 1.1
+        : myBrand.brand_id === leader.brand_id
+          ? 1.1
+          : leader.spend_usd / Math.max(myBrand.spend_usd, 1);
+    const targetBudgetUsd = Math.min(
+      maxTotal || baselineTotal * 2.5,
+      Math.max(Math.max(500, minTotal), round500(baselineTotal * ratio))
+    );
+    return {
+      label: 'Close Leader Gap',
+      targetBudgetUsd,
+      optimize: true,
+    };
+  }
+
+  const baseMap = {} as Record<MmmChannelKey, number>;
+  for (const k of channelKeys) {
+    baseMap[k] = Math.round(mmmData.channels[k].baseline_spend_usd);
+  }
+
+  if (scenarioId === 'reallocate_fatigue') {
+    const simRows = mmmData.simulation.channels;
+    if (simRows.length >= 2) {
+      const mostSaturated = [...simRows].sort(
+        (a, b) => b.saturation_pct - a.saturation_pct
+      )[0];
+      const topMarginal =
+        [...simRows]
+          .filter((r) => r.channel_key !== mostSaturated.channel_key)
+          .sort(
+            (a, b) => b.marginal_response_per_usd - a.marginal_response_per_usd
+          )[0] ?? simRows[0];
+
+      const satCurve = mmmData.channels[mostSaturated.channel_key];
+      const topCurve = mmmData.channels[topMarginal.channel_key];
+      const maxPull =
+        mostSaturated.baseline_spend_usd - (satCurve?.min_spend_usd ?? 0);
+      const maxPush =
+        (topCurve?.max_spend_usd ?? mostSaturated.baseline_spend_usd * 2) -
+        topMarginal.baseline_spend_usd;
+      const rawShift = Math.max(
+        0,
+        Math.min(mostSaturated.baseline_spend_usd * 0.25, maxPull, maxPush)
+      );
+      let shiftAmt = round500(rawShift);
+      if (shiftAmt > rawShift) {
+        shiftAmt = Math.floor(rawShift / 500) * 500;
+      }
+      if (shiftAmt >= 500) {
+        baseMap[mostSaturated.channel_key] = Math.round(
+          mostSaturated.baseline_spend_usd - shiftAmt
+        );
+        baseMap[topMarginal.channel_key] = Math.round(
+          topMarginal.baseline_spend_usd + shiftAmt
+        );
+      }
+    }
+    return {
+      label: 'Shift Saturated Spend',
+      proposedSpendByChannel: baseMap,
+      targetBudgetUsd: Math.round(
+        Object.values(baseMap).reduce((acc, v) => acc + v, 0)
+      ),
+      optimize: false,
+    };
+  }
+
+  // 'amplify_youtube'
+  for (const k of channelKeys) {
+    const curve = mmmData.channels[k];
+    if (k === 'own_spend_youtube_usd' || k === 'own_spend_tiktok_usd') {
+      baseMap[k] = Math.min(
+        curve.max_spend_usd,
+        round500(curve.baseline_spend_usd * 1.2)
+      );
+    }
+  }
+  return {
+    label: 'Amplify Video (+20%)',
+    proposedSpendByChannel: baseMap,
+    targetBudgetUsd: Math.round(
+      Object.values(baseMap).reduce((acc, v) => acc + v, 0)
+    ),
+    optimize: false,
+  };
 }
 
 /**
@@ -220,7 +597,7 @@ export function classifyCreativePlaybook(
   const isOwnBrand = item.matched_brand_id === myBrandId;
 
   if (!isOwnBrand) {
-    if (item.fatigue_status === 'critical' || item.wearout_score >= 70) {
+    if (item.fatigue_status === 'critical' || item.wearout_score >= 56) {
       return {
         badge: 'Competitor Fatigue Window',
         tone: 'amber',
@@ -245,7 +622,7 @@ export function classifyCreativePlaybook(
   }
 
   // Own brand (1st-Party)
-  if (item.fatigue_status === 'critical' || item.wearout_score >= 68) {
+  if (item.fatigue_status === 'critical' || item.wearout_score >= 56) {
     return {
       badge: 'Refresh Opening Hook',
       tone: 'rose',
@@ -265,7 +642,9 @@ export function classifyCreativePlaybook(
     return {
       badge: 'Scale Whitespace Winner',
       tone: 'emerald',
-      actionCallout: `High format fit (${item.format_fit_score}/100) in low-competition "${item.theme_label}" — strong candidate for incremental Germany budget.`,
+      actionCallout: `High format fit (${item.format_fit_score}/100) in low-competition "${item.theme_label}" — strong candidate for incremental ${
+        item.country && item.country !== 'All Markets' ? item.country : 'market'
+      } budget.`,
       isOwnBrand: true,
     };
   }

@@ -28,7 +28,7 @@ from brand_analytics_app.tools.federated_intel import (
     apply_creative_human_override,
     get_creative_themes_and_fatigue,
     get_portal_overview,
-    get_velocity_breakout_alerts_and_ops,
+    get_portal_system_health,
     inspect_creative_evidence,
     query_federated_sos_sov,
     resolve_creative_media_bytes,
@@ -353,5 +353,5 @@ async def portal_mmm(
 
 @app.get("/api/v1/portal/velocity")
 async def portal_velocity(top_k: int = 12, brand_id: str | None = None):
-    """Returns Velocity breakout alerts, PSI drift report, FinOps ledger, and Golden Vision Eval gates."""
-    return get_velocity_breakout_alerts_and_ops(top_k=top_k, brand_id=brand_id)
+    """Returns suite-wide System Health across Lakehouse, Creative Vision/HITL, MMM, and Velocity Ops."""
+    return get_portal_system_health(top_k=top_k, brand_id=brand_id)

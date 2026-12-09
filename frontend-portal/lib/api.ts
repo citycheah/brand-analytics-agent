@@ -34,6 +34,7 @@ import {
   type PortalThemesResponse,
   type PsiFeatureDriftItem,
   type ScatterPointItem,
+  type SuiteHealthSummary,
   type ThemeSummaryItem,
   type VelocityBreakoutItem,
   type VelocityResponse,
@@ -400,6 +401,7 @@ export interface RawVelocityResponse {
       min_hook_accuracy?: number;
     };
   };
+  suite_health?: SuiteHealthSummary;
 }
 
 export interface RawPortalOverview {
@@ -1208,6 +1210,7 @@ export function adaptVelocityResponse(raw: RawVelocityResponse): VelocityRespons
     total_scored_videos: raw.total_scored_videos ?? 0,
     predicted_breakouts: raw.predicted_breakouts ?? 0,
     breakout_queue: breakoutQueue,
+    ...(raw.suite_health ? { suite_health: raw.suite_health } : {}),
     drift_report: {
       evaluated_at: String(drift.generated_at_utc ?? ''),
       reference_window: referenceWindow,
@@ -1467,7 +1470,7 @@ export function buildCopilotSuggestedPrompts(
   return [
     `Compare ${name} share of spend vs. share of voice against top ${country} rivals, and surface uncontested themes.`,
     `Audit ${name}'s highest-wearout ${country} ads and recommend immediate opening hook fixes.`,
-    `If we hold ${country} weekly budget flat for ${name}, how much conversion lift comes from shifting Display into YouTube & TikTok?`,
+    `If we hold ${country} weekly budget flat for ${name}, how much conversion lift comes from shifting 50% of Display spend evenly into YouTube & TikTok?`,
     `Summarize EU-Wide YouTube organic breakouts for ${name} sub-brands and key competitors alongside ${country} themes.`,
   ];
 }

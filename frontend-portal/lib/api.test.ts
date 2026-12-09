@@ -8,6 +8,7 @@ import {
   adaptOverviewResponse,
   adaptThemesResponse,
   adaptVelocityResponse,
+  buildCopilotSuggestedPrompts,
   getMediaUrl,
   getPortalThemes,
   inferVideoThemeLabel,
@@ -830,4 +831,51 @@ test('UX v2 adapters map brand_highlight overview, >=56 wearout cutoff, creative
   } finally {
     globalThis.fetch = originalFetch;
   }
+
+  const prompts = buildCopilotSuggestedPrompts('bmw', 'Germany');
+  assert.ok(prompts.some((p) => p.includes('50% of Display spend')));
+
+  const velWithSuite = adaptVelocityResponse({
+    total_scored_videos: 16,
+    predicted_breakouts: 9,
+    breakout_queue: [],
+    suite_health: {
+      lakehouse: {
+        markets: ['DE', 'FR', 'GB'],
+        market_count: 3,
+        brand_count: 4,
+        month_count: 36,
+        start_month: '2024-01',
+        end_month: '2026-12',
+        weekly_delivery_rows: 14976,
+        iso_weeks: 156,
+        latest_week: '2026-12-21',
+        total_occurrences: 12000,
+        co_mention_occurrences: 600,
+        market_checks: [],
+        attribution_conservation_passed: true,
+        status: 'healthy',
+      },
+      creative_audit: {
+        total_assets: 50,
+        verified_assets: 49,
+        quarantined_unverified_assets: 1,
+        overridden_assets: 0,
+        audit_coverage_pct: 98,
+        status: 'healthy',
+      },
+      mmm_governance: {
+        native_scope_count: 4,
+        total_target_scopes: 12,
+        fallback_scope_count: 8,
+        all_converged: false,
+        proxy_guardrail_armed: true,
+        brands: [],
+        status: 'warning',
+      },
+    },
+  });
+  assert.equal(velWithSuite.suite_health?.lakehouse.market_count, 3);
+  assert.equal(velWithSuite.suite_health?.creative_audit.verified_assets, 49);
+  assert.equal(velWithSuite.suite_health?.mmm_governance.native_scope_count, 4);
 });

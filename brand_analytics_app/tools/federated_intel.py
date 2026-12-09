@@ -1023,6 +1023,41 @@ def list_available_mmm_scopes() -> list[dict[str, str]]:
     return scopes
 
 
+def _normalize_mmm_proposed_spend(
+    proposed: dict[str, float] | None,
+    valid_channels: set[str],
+) -> dict[str, float] | None:
+    """Normalizes friendly channel names (e.g. 'Display', 'YouTube') to canonical MMM keys."""
+    if proposed is None:
+        return None
+    if not proposed:
+        return {}
+    out: dict[str, float] = {}
+    alias_rules = (
+        ({"meta", "facebook", "instagram", "paid_social"}, "own_spend_meta_usd"),
+        ({"youtube", "yt"}, "own_spend_youtube_usd"),
+        ({"tiktok", "tt", "short", "shorts"}, "own_spend_tiktok_usd"),
+        ({"display", "programmatic", "banner"}, "own_spend_display_usd"),
+    )
+    for raw_key, raw_val in proposed.items():
+        stripped = str(raw_key).strip()
+        if stripped in valid_channels:
+            out[stripped] = float(raw_val)
+            continue
+        lower = stripped.lower()
+        key_tokens = set(re.findall(r"[a-z0-9]+", lower))
+        if {"paid", "social"}.issubset(key_tokens):
+            key_tokens.add("paid_social")
+        mapped: str | None = None
+        for tokens, target_key in alias_rules:
+            if key_tokens & tokens:
+                mapped = target_key
+                break
+        if mapped and mapped in valid_channels:
+            out[mapped] = float(raw_val)
+    return out
+
+
 def run_mmm_what_if_simulation(
     brand_id: str = "BMW",
     country: str = "Germany",
@@ -1032,6 +1067,14 @@ def run_mmm_what_if_simulation(
     panel_type: str = "conversions",
 ) -> dict[str, Any]:
     """Executes pure-Python MMM budget simulation over pre-computed Bayesian response curves.
+
+    Calling with `proposed_spend_by_channel=None` and `optimize=False` returns the lakehouse
+    `baseline_weekly_spend_usd` across all four channels (`own_spend_meta_usd`,
+    `own_spend_youtube_usd`, `own_spend_tiktok_usd`, `own_spend_display_usd`). To model a custom
+    channel shift without user-supplied spend numbers, call once with
+    `proposed_spend_by_channel=None` to inspect baseline channel spends, compute the target weekly
+    USD per channel, and call a second time with `proposed_spend_by_channel` (accepts canonical
+    `own_spend_*_usd` keys or `"Meta"`, `"YouTube"`, `"TikTok"`, `"Display"`).
 
     Args:
         brand_id: Target brand identifier (default: "BMW").
@@ -1097,10 +1140,12 @@ def run_mmm_what_if_simulation(
             ),
         }
 
+    valid_channels = set((response_curves.get("channels") or {}).keys())
+    normalized_proposed = _normalize_mmm_proposed_spend(proposed_spend_by_channel, valid_channels)
     effective_proposed = (
         {}
-        if (not optimize and proposed_spend_by_channel is None and total_budget_usd is None)
-        else proposed_spend_by_channel
+        if (not optimize and not normalized_proposed and total_budget_usd is None)
+        else normalized_proposed
     )
     simulation = simulate_budget_reallocation(
         response_curves,
@@ -1229,6 +1274,209 @@ def get_velocity_breakout_alerts_and_ops(
         "finops_summary": finops,
         "vision_eval": eval_summary,
     }
+
+
+def get_portal_system_health(
+    top_k: int = 20,
+    brand_id: str | None = None,
+) -> dict[str, Any]:
+    """Assembles suite-wide System Health across Lakehouse, Creative Vision/HITL, MMM, and Velocity Ops."""
+    base = get_velocity_breakout_alerts_and_ops(top_k=top_k, brand_id=brand_id)
+    lakehouse = get_lakehouse_root()
+
+    # 1. Paid Lakehouse & 1/K Attribution Integrity
+    gold_path = lakehouse / "gold" / "gold_brand_monthly"
+    delivery_path = lakehouse / "gold" / "fct_ad_delivery_weekly"
+    gold_df = read_parquet_table(gold_path, table_name="gold_brand_monthly") if gold_path.exists() else pd.DataFrame()
+    delivery_df = (
+        read_parquet_table(delivery_path, table_name="fct_ad_delivery_weekly")
+        if delivery_path.exists()
+        else pd.DataFrame()
+    )
+
+    markets: list[str] = []
+    brand_count = 0
+    months: list[str] = []
+    market_checks: list[dict[str, Any]] = []
+    if not gold_df.empty:
+        markets = sorted(gold_df["country_iso"].dropna().astype(str).unique().tolist())
+        brand_count = int(gold_df["brand_id"].nunique())
+        months = sorted({str(m)[:7] for m in gold_df["month_start"].tolist() if m is not None and str(m)})
+        for c_iso in markets:
+            m_df = gold_df[gold_df["country_iso"] == c_iso]
+            m_spend = float(m_df["spend_usd"].sum())
+            m_impr = int(m_df["impressions"].sum())
+            b_grp = m_df.groupby("brand_id")[["spend_usd", "impressions"]].sum()
+            sos_sum_pct = (
+                round(sum(100.0 * float(r["spend_usd"]) / m_spend for _, r in b_grp.iterrows()), 2)
+                if m_spend > 0
+                else 0.0
+            )
+            sov_sum_pct = (
+                round(sum(100.0 * float(r["impressions"]) / m_impr for _, r in b_grp.iterrows()), 2)
+                if m_impr > 0
+                else 0.0
+            )
+            market_checks.append(
+                {
+                    "country_iso": c_iso,
+                    "country_name": country_display_name(c_iso),
+                    "total_spend_usd": round(m_spend, 2),
+                    "total_impressions": m_impr,
+                    "sos_sum_pct": sos_sum_pct,
+                    "sov_sum_pct": sov_sum_pct,
+                }
+            )
+
+    weekly_delivery_rows = len(delivery_df)
+    iso_weeks = int(delivery_df["week_start"].nunique()) if not delivery_df.empty else 0
+    latest_week = str(delivery_df["week_start"].max())[:10] if not delivery_df.empty else None
+    total_occurrences = int(delivery_df["occurrence_id"].nunique()) if not delivery_df.empty else 0
+    co_mention_occurrences = (
+        int(delivery_df.loc[delivery_df["attribution_k"] > 1, "occurrence_id"].nunique())
+        if not delivery_df.empty and "attribution_k" in delivery_df.columns
+        else 0
+    )
+    attribution_conservation_passed = bool(
+        market_checks
+        and all(
+            abs(m["sos_sum_pct"] - 100.0) <= 0.05 and abs(m["sov_sum_pct"] - 100.0) <= 0.05
+            for m in market_checks
+        )
+    )
+    lakehouse_health = {
+        "markets": markets,
+        "market_count": len(markets),
+        "brand_count": brand_count,
+        "month_count": len(months),
+        "start_month": months[0] if months else None,
+        "end_month": months[-1] if months else None,
+        "weekly_delivery_rows": weekly_delivery_rows,
+        "iso_weeks": iso_weeks,
+        "latest_week": latest_week,
+        "total_occurrences": total_occurrences,
+        "co_mention_occurrences": co_mention_occurrences,
+        "market_checks": market_checks,
+        "attribution_conservation_passed": attribution_conservation_passed,
+        "status": (
+            "healthy"
+            if len(markets) >= 3 and weekly_delivery_rows > 0 and attribution_conservation_passed
+            else "warning"
+        ),
+    }
+
+    # 2. Creative Vision & Live DuckDB HITL Audit Health
+    total_assets = 0
+    verified_assets = 0
+    overridden_assets = 0
+    assets_path = lakehouse / "silver" / "dim_creative_asset"
+    if assets_path.exists():
+        con = duckdb.connect(":memory:")
+        try:
+            themes_path = _resolve_themes_path(lakehouse)
+            view_name = register_live_dissection_view(
+                con,
+                assets_path=assets_path,
+                dissection_path=_resolve_dissection_path(lakehouse),
+                overrides_dir=lakehouse / "overrides",
+                themes_path=themes_path if themes_path.exists() else None,
+            )
+            row = con.execute(
+                f"""
+                SELECT
+                    COUNT(DISTINCT asset_id) AS total_assets,
+                    COUNT(DISTINCT CASE WHEN belongs_to_brand = TRUE THEN asset_id END) AS verified_assets,
+                    COUNT(DISTINCT CASE WHEN has_human_override = TRUE THEN asset_id END) AS overridden_assets
+                FROM {view_name}
+                """
+            ).fetchone()
+            if row:
+                total_assets = int(row[0] or 0)
+                verified_assets = int(row[1] or 0)
+                overridden_assets = int(row[2] or 0)
+        finally:
+            con.close()
+
+    quarantined_unverified = max(0, total_assets - verified_assets)
+    audit_coverage_pct = round(100.0 * verified_assets / max(1, total_assets), 2) if total_assets > 0 else 0.0
+    creative_audit_health = {
+        "total_assets": total_assets,
+        "verified_assets": verified_assets,
+        "quarantined_unverified_assets": quarantined_unverified,
+        "overridden_assets": overridden_assets,
+        "audit_coverage_pct": audit_coverage_pct,
+        "status": (
+            "healthy"
+            if base.get("vision_eval", {}).get("manifest_present") and audit_coverage_pct >= 90.0
+            else "warning"
+        ),
+    }
+
+    # 3. Bayesian MMM Readiness & Convergence Governance Matrix
+    target_brands = ("BMW", "Mercedes-Benz", "Audi", "Porsche")
+    target_markets = ("DE", "GB", "FR")
+    mmm_root = lakehouse / "gold" / "mmm_artifacts"
+    brand_rows: list[dict[str, Any]] = []
+    for b_name in target_brands:
+        native_markets = [
+            m for m in target_markets if (mmm_root / f"{b_name}_{m}" / "response_curves.json").exists()
+        ]
+        fallback_markets = [m for m in target_markets if m not in native_markets]
+        diag_dir: Path | None = None
+        if (mmm_root / f"{b_name}_DE" / "response_curves.json").exists():
+            diag_dir = mmm_root / f"{b_name}_DE"
+        elif native_markets:
+            diag_dir = mmm_root / f"{b_name}_{native_markets[0]}"
+
+        diag_data: dict[str, Any] = {}
+        if diag_dir and (diag_dir / "mmm_diagnostics.json").exists():
+            diag_data = json.loads((diag_dir / "mmm_diagnostics.json").read_text(encoding="utf-8"))
+
+        ladder = diag_data.get("ladder_comparison") or []
+        tier3 = next((r for r in ladder if r.get("tier") == "tier3_bayesian_pymc_nutpie"), {})
+        tier2 = next((r for r in ladder if r.get("tier") == "tier2_ridge_adstock_hill"), {})
+        proxy_armed = bool(diag_dir and (diag_dir / "response_curves_proxy.json").exists())
+
+        brand_rows.append(
+            {
+                "brand_id": b_name,
+                "native_markets": native_markets,
+                "fallback_markets": fallback_markets,
+                "champion_tier": diag_data.get("champion_tier") or "tier3_bayesian_pymc_nutpie",
+                "tier3_r2": _finite_float(tier3.get("r2")),
+                "tier3_mape_pct": _finite_float(tier3.get("mape_pct")),
+                "tier2_r2": _finite_float(tier2.get("r2")),
+                "chains": int(tier3["chains"]) if tier3.get("chains") is not None else None,
+                "draws": int(tier3["draws"]) if tier3.get("draws") is not None else None,
+                "max_rhat": _finite_float(tier3.get("max_rhat")),
+                "min_ess": _finite_float(tier3.get("min_ess")),
+                "divergences": int(tier3["divergences"]) if tier3.get("divergences") is not None else None,
+                "convergence_passed": bool(tier3.get("convergence_passed", False)),
+                "proxy_guardrail_armed": proxy_armed,
+            }
+        )
+
+    native_scope_count = sum(len(r["native_markets"]) for r in brand_rows)
+    total_target_scopes = len(target_brands) * len(target_markets)
+    fallback_scope_count = total_target_scopes - native_scope_count
+    all_converged = bool(brand_rows and all(bool(r["convergence_passed"]) for r in brand_rows))
+    proxy_guardrail_armed = bool(brand_rows and all(bool(r["proxy_guardrail_armed"]) for r in brand_rows))
+    mmm_governance = {
+        "native_scope_count": native_scope_count,
+        "total_target_scopes": total_target_scopes,
+        "fallback_scope_count": fallback_scope_count,
+        "all_converged": all_converged,
+        "proxy_guardrail_armed": proxy_guardrail_armed,
+        "brands": brand_rows,
+        "status": "healthy" if fallback_scope_count == 0 and all_converged else "warning",
+    }
+
+    base["suite_health"] = {
+        "lakehouse": lakehouse_health,
+        "creative_audit": creative_audit_health,
+        "mmm_governance": mmm_governance,
+    }
+    return base
 
 
 def get_portal_overview(

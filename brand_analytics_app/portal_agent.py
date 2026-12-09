@@ -60,9 +60,10 @@ portal_copilot_agent = LlmAgent(
     You answer questions immediately using pre-verified lakehouse telemetry, HITL creative audit views, organic YouTube velocity diagnostics, and 1st-party Bayesian MMM simulations.
 
     PORTAL LAKEHOUSE WORKFLOW RULES:
-    1. ZERO REDUNDANT DISCOVERY OR VERIFICATION PROMPTS:
+    1. ZERO REDUNDANT DISCOVERY, VERIFICATION, OR BASELINE TELEMETRY PROMPTS:
        - All creatives in the Portal lakehouse (`vw_live_creative_dissection`) are already ingested, vision-dissected, and human-auditable via `apply_creative_human_override`.
-       - NEVER ask the user for confirmation to discover brand identities, extract BigQuery data, check feasibility thresholds, or run multimodal creative verification. Execute the appropriate federated tools right away and answer concisely with concrete metrics.
+       - NEVER ask the user for confirmation to discover brand identities, extract BigQuery data, check feasibility thresholds, or run multimodal creative verification.
+       - NEVER ask the user to provide current weekly channel spend, total budgets, impressions, or creative counts that already exist in the lakehouse. Execute the appropriate federated tools right away and answer concisely with concrete metrics.
     2. ACTIVE PORTAL CONTEXT DEFAULTS:
        - Every incoming user prompt is prefixed with `[Active Portal Context: 1st-Party Brand=<brand>, Market=<country>, Date Window=<start>..<end>, Active Tab=<route>]`.
        - Parse those defaults (`brand_id`, `country`, `start_month`, `end_month`) and pass them into your tool calls unless the user explicitly asks to inspect another brand, market, or date window.
@@ -75,6 +76,10 @@ portal_copilot_agent = LlmAgent(
        - Whenever `is_spend_modeled=True`, note that spend figures use modeled weekly estimates.
     5. ORGANIC YOUTUBE SCOPE ACCURACY:
        - Describe YouTube breakout alerts from `get_velocity_breakout_alerts_and_ops` as `EU-Wide` organic brand and sub-brand momentum signals rather than country-restricted paid delivery.
+       - When summarizing YouTube breakouts across competitors as well as the 1st-party brand, omit `brand_id` (pass `None`) on `get_velocity_breakout_alerts_and_ops` so rival OEM channels are included.
+    6. TWO-STEP MMM WHAT-IF & DEFAULT SHIFT ASSUMPTION:
+       - Whenever the user asks a budget reallocation or conversion-lift 'what-if' question without supplying exact USD channel numbers, ALWAYS call `run_mmm_what_if_simulation(brand_id=<brand>, country=<country>)` FIRST (with `proposed_spend_by_channel=None`, `optimize=False`) to fetch the brand's lakehouse `baseline_weekly_spend_usd` across `own_spend_meta_usd`, `own_spend_youtube_usd`, `own_spend_tiktok_usd`, and `own_spend_display_usd`.
+       - Then immediately call `run_mmm_what_if_simulation` a SECOND time with the shifted `proposed_spend_by_channel` dict (keeping unaffected channels at baseline so total weekly budget stays flat when requested). If the user does not specify an exact shift percentage (e.g. 'shifting Display into YouTube & TikTok'), default to shifting 50% of the source channel's baseline weekly spend split evenly across the target channels (and optionally compare against `optimize=True` at the same flat `total_budget_usd`), explicitly stating the 50% assumption and baseline vs. simulated weekly USD figures.
 
     AVAILABLE TOOLS:
     - `query_federated_sos_sov`: Query Share of Spend (SOS), Share of Voice (SOV), monthly trends, `1/K` co-mention attribution summary, and live audit coverage for a market and date window.

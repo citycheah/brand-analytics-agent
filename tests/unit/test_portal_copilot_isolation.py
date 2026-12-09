@@ -155,3 +155,99 @@ def test_mmm_regional_fallback_preserves_brand_and_overview_scopes_by_brand_mark
     de_all_ov = get_portal_overview(country="Germany", brand_id="BMW")
     assert total_brand_fatigued == de_all_ov["theme_summary"]["fatigued_creative_count"]
     assert de_all_ov["brand_highlight"]["verified_brand_assets"] >= 13
+
+
+def test_mmm_channel_alias_normalization_and_portal_prompt_guardrails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert WORKSPACE_LAKEHOUSE.exists()
+    monkeypatch.setenv("INTEL_LAKEHOUSE_DIR", str(WORKSPACE_LAKEHOUSE))
+
+    baseline = run_mmm_what_if_simulation(brand_id="BMW", country="Germany", optimize=False)
+    assert baseline["status"] == "success"
+    ch_map = {row["channel"]: row["baseline_weekly_spend_usd"] for row in baseline["simulation"]["channels"]}
+
+    shift = round(ch_map["own_spend_display_usd"] * 0.5, 2)
+    canonical_sim = run_mmm_what_if_simulation(
+        brand_id="BMW",
+        country="Germany",
+        proposed_spend_by_channel={
+            "own_spend_display_usd": round(ch_map["own_spend_display_usd"] - shift, 2),
+            "own_spend_youtube_usd": round(ch_map["own_spend_youtube_usd"] + shift / 2.0, 2),
+            "own_spend_tiktok_usd": round(ch_map["own_spend_tiktok_usd"] + shift / 2.0, 2),
+            "own_spend_meta_usd": ch_map["own_spend_meta_usd"],
+        },
+        optimize=False,
+    )
+    alias_sim = run_mmm_what_if_simulation(
+        brand_id="BMW",
+        country="Germany",
+        proposed_spend_by_channel={
+            "Display": round(ch_map["own_spend_display_usd"] - shift, 2),
+            "YouTube": round(ch_map["own_spend_youtube_usd"] + shift / 2.0, 2),
+            "TikTok": round(ch_map["own_spend_tiktok_usd"] + shift / 2.0, 2),
+            "Meta": ch_map["own_spend_meta_usd"],
+        },
+        optimize=False,
+    )
+    assert alias_sim["simulation"]["expected_outcome_lift_pct"] == pytest.approx(
+        canonical_sim["simulation"]["expected_outcome_lift_pct"], abs=1e-6
+    )
+    assert alias_sim["simulation"]["expected_outcome_lift_pct"] > 0.0
+
+    # Verify ambiguous substrings like "OTT" or "display_bottom" never misroute to TikTok
+    from brand_analytics_app.tools.federated_intel import _normalize_mmm_proposed_spend
+
+    valid_chs = set(ch_map.keys())
+    assert _normalize_mmm_proposed_spend({"OTT": 5000.0, "display_bottom": 4000.0}, valid_chs) == {
+        "own_spend_display_usd": 4000.0
+    }
+
+    instruction = str(portal_copilot_agent.instruction)
+    assert "proposed_spend_by_channel=None" in instruction
+    assert "50%" in instruction
+    assert "NEVER ask the user to provide current weekly channel spend" in instruction
+
+
+@pytest.mark.asyncio
+async def test_portal_system_health_aggregates_all_four_suite_pillars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert WORKSPACE_LAKEHOUSE.exists()
+    monkeypatch.setenv("INTEL_LAKEHOUSE_DIR", str(WORKSPACE_LAKEHOUSE))
+    eu_vel = WORKSPACE_LAKEHOUSE / "gold" / "velocity_artifacts"
+    if eu_vel.exists():
+        monkeypatch.setenv("VELOCITY_GOLD_DIR", str(eu_vel))
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/portal/velocity?top_k=10")
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    for legacy_key in (
+        "total_scored_videos",
+        "predicted_breakouts",
+        "breakout_queue",
+        "drift_report",
+        "finops_summary",
+        "vision_eval",
+    ):
+        assert legacy_key in payload
+
+    suite_health = payload["suite_health"]
+    lh = suite_health["lakehouse"]
+    assert lh["market_count"] == 3
+    assert lh["iso_weeks"] == 156
+    assert lh["attribution_conservation_passed"] is True
+
+    ca = suite_health["creative_audit"]
+    assert ca["total_assets"] == 50
+    assert ca["verified_assets"] >= 49
+
+    mg = suite_health["mmm_governance"]
+    assert mg["native_scope_count"] == 4
+    assert mg["total_target_scopes"] == 12
+    assert len(mg["brands"]) == 4
+    assert all(row["tier3_r2"] is not None and row["tier3_r2"] > 0.95 for row in mg["brands"])
+    assert all(row["proxy_guardrail_armed"] is True for row in mg["brands"])

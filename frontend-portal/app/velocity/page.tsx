@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, XCircle } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronDown, XCircle } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -15,6 +15,7 @@ import {
   YAxis,
 } from "recharts";
 import { usePortal } from "@/context/PortalContext";
+import { formatCompactNumber, formatCurrency } from "@/lib/analytics";
 import { getPortalVelocity } from "@/lib/api";
 import type { VelocityResponse } from "@/lib/types";
 
@@ -23,7 +24,7 @@ function formatUsdCost(cost: number): string {
 }
 
 export default function VelocityPage() {
-  const { theme } = usePortal();
+  const { theme, auditVersion } = usePortal();
   const [data, setData] = useState<VelocityResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [chartsReady, setChartsReady] = useState(false);
@@ -51,7 +52,7 @@ export default function VelocityPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [auditVersion]);
 
   const gridStroke = theme === "dark" ? "#27272a" : "#e4e4e7";
   const tickFill = theme === "dark" ? "#a1a1aa" : "#52525b";
@@ -62,7 +63,7 @@ export default function VelocityPage() {
         role="alert"
         className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
       >
-        Failed to load Velocity & Ops telemetry: {errorMsg}
+        Failed to load System Health telemetry: {errorMsg}
       </div>
     );
   }
@@ -79,12 +80,14 @@ export default function VelocityPage() {
   const sortedDrift = [...data.drift_report.features].sort(
     (a, b) => b.psi - a.psi
   );
-  const chartDrift = sortedDrift.slice(0, 10);
+  const chartDrift = sortedDrift.slice(0, 8);
   const tableDrift = sortedDrift.slice(0, 20);
   const maxPsi = chartDrift.reduce((m, r) => Math.max(m, r.psi), 0);
   const psiDomainMax = Math.max(0.35, Math.ceil(maxPsi * 11.5) / 10);
 
   const alertFeatures = sortedDrift.filter((f) => f.status === "alert");
+  const warningFeatures = sortedDrift.filter((f) => f.status === "warning");
+  const okFeatures = sortedDrift.filter((f) => f.status === "ok");
   const topFeature = sortedDrift[0];
 
   const finopsUtilizationPct =
@@ -92,371 +95,393 @@ export default function VelocityPage() {
       Math.max(data.finops_summary.budget_cap_usd, 1)) *
     100;
 
+  const lakehouse = data.suite_health?.lakehouse;
+  const creativeAudit = data.suite_health?.creative_audit;
+  const mmmGov = data.suite_health?.mmm_governance;
+
+  const lakehouseHealthy = lakehouse?.status === "healthy";
+  const auditHealthy = creativeAudit
+    ? creativeAudit.status === "healthy"
+    : data.vision_eval.manifest_present;
+
   return (
     <div className="space-y-6">
+      {/* Header & Cross-Step Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-            System Health & Model Governance
+            System Health &amp; Platform Governance
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            YouTube velocity scoring throughput, PSI feature drift telemetry,
-            FinOps LLM cost ledger, and Golden Vision evaluation gates.
+            Operational readiness across Paid Lakehouse telemetry, Creative
+            Vision &amp; HITL audit gates, Bayesian MMM calibration, and FinOps
+            / ML drift.
           </p>
         </div>
 
-        <Link
-          href="/themes#youtube-momentum"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
+        <nav
+          aria-label="Related workflow steps"
+          className="flex flex-wrap items-center gap-2"
         >
-          <span>View YouTube Breakouts in Step 2</span>
-          <ArrowRight className="h-3.5 w-3.5" />
-        </Link>
+          <Link
+            href="/themes"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
+          >
+            <span>Step 2: Themes &amp; SOS/SOV</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+          <Link
+            href="/creatives"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
+          >
+            <span>Step 3: Creative Audit</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+          <Link
+            href="/mmm"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap"
+          >
+            <span>Step 4: MMM Planner</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </nav>
       </div>
 
-      {/* Model Health & Recommended Action Banner (Preserved from Phase 4.2) */}
+      {/* Top 4 Balanced Subsystem KPI Cards */}
       <section
-        aria-labelledby="ops-action-heading"
-        className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-2.5"
+        aria-label="Suite subsystem health summary"
+        className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3
-            id="ops-action-heading"
-            className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
-          >
-            Model Health & Recommended Action
-          </h3>
-          <span
-            className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${
-              alertFeatures.length > 0
-                ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
-                : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
+          <div className="text-xs text-zinc-500 dark:text-zinc-400">
+            Paid Lakehouse &amp; 1/K Attribution
+          </div>
+          <div
+            className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
+              lakehouseHealthy
+                ? "text-emerald-700 dark:text-emerald-400"
+                : "text-zinc-900 dark:text-zinc-100"
             }`}
           >
-            {alertFeatures.length > 0
-              ? `${alertFeatures.length} Feature Drift Alert (Organic YouTube Velocity Model)`
-              : "All Monitored Features Stable"}
-          </span>
-        </div>
-        <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-            What Drifted & Why:{" "}
-          </span>
-          {alertFeatures.length > 0
-            ? `${alertFeatures[0].feature_name} (PSI ${alertFeatures[0].psi.toFixed(4)} > 0.25 threshold) shifted due to recent EU OEM upload spikes changing 30-day baseline engagement distributions.`
-            : topFeature
-              ? `All monitored T0 features remain within stable PSI bounds (highest baseline feature: ${topFeature.feature_name} at PSI ${topFeature.psi.toFixed(4)}).`
-              : "No feature distribution drift signals reported."}
-        </p>
-        <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-            What Is Unaffected:{" "}
-          </span>
-          Paid Share of Spend/Voice (Step 2), Vision Creative Tagging (Step 3),
-          and Bayesian/Ridge MMM Budget Planning (Step 4) do{" "}
-          <span className="font-semibold">not</span> use this feature and remain
-          100% unaffected.
-        </p>
-        <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
-          <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-            Recommended Next Action:{" "}
-          </span>
-          Treat organic YouTube breakout probabilities near the p ≥{" "}
-          {(data.drift_report.alert_threshold ?? 0.2136).toFixed(2)} threshold
-          as directional until the rolling 30-day engagement baseline window
-          updates.
-        </p>
-      </section>
-
-      {/* Top 4 Summary Cards */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
-          <div className="text-xs text-zinc-500 dark:text-zinc-400">
-            YouTube Scored Videos
-          </div>
-          <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-            {data.total_scored_videos.toLocaleString()}
-          </div>
-          <div className="mt-1 text-xs font-mono tabular-nums text-amber-700 dark:text-amber-400">
-            {data.predicted_breakouts} predicted breakouts
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
-          <div className="text-xs text-zinc-500 dark:text-zinc-400">
-            PSI Feature Drift Alerts
-          </div>
-          <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-rose-700 dark:text-rose-400">
-            {alertFeatures.length} Alert
+            {lakehouse
+              ? `${lakehouse.market_count} Markets · ${lakehouse.iso_weeks} Wks`
+              : "Lakehouse Ready"}
           </div>
           <div className="mt-1 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-            {sortedDrift.filter((f) => f.status === "warning").length} warning ·{" "}
-            {sortedDrift.filter((f) => f.status === "ok").length} ok
+            {lakehouse
+              ? `${lakehouse.weekly_delivery_rows.toLocaleString()} rows · ${
+                  lakehouse.attribution_conservation_passed
+                    ? "100.0% SOS/SOV conserved"
+                    : "Check SOS/SOV sum"
+                }`
+              : "Paid telemetry active"}
           </div>
         </div>
 
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
           <div className="text-xs text-zinc-500 dark:text-zinc-400">
-            FinOps LLM Spend (Ledger)
+            Creative Vision &amp; HITL Audit
+          </div>
+          <div
+            className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
+              auditHealthy
+                ? "text-emerald-700 dark:text-emerald-400"
+                : "text-amber-700 dark:text-amber-400"
+            }`}
+          >
+            {creativeAudit
+              ? `${creativeAudit.audit_coverage_pct.toFixed(1)}% Verified`
+              : data.vision_eval.manifest_present
+                ? "Gates Armed"
+                : "Manifest Missing"}
+          </div>
+          <div className="mt-1 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+            {creativeAudit
+              ? `${creativeAudit.verified_assets}/${creativeAudit.total_assets} assets · ${creativeAudit.overridden_assets} HITL overrides · ${creativeAudit.quarantined_unverified_assets} trap quarantined`
+              : `${data.vision_eval.positive_cases} pos / ${data.vision_eval.negative_trap_cases} traps`}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
+          <div className="text-xs text-zinc-500 dark:text-zinc-400">
+            Bayesian MMM Calibration
           </div>
           <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-            {formatUsdCost(data.finops_summary.total_cost_usd)}
+            {mmmGov
+              ? `${mmmGov.native_scope_count} / ${mmmGov.total_target_scopes} Native Scopes`
+              : "4 DE Scopes"}
+          </div>
+          <div className="mt-1 text-xs font-mono tabular-nums text-amber-700 dark:text-amber-400">
+            {mmmGov
+              ? `${mmmGov.native_scope_count} DE PyMC · ${mmmGov.fallback_scope_count} GB/FR scaled · ${
+                  mmmGov.proxy_guardrail_armed
+                    ? "Proxy ROAS guard armed"
+                    : "Guardrail pending"
+                }`
+              : "DE curves active"}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
+          <div className="text-xs text-zinc-500 dark:text-zinc-400">
+            FinOps Ledger &amp; Velocity ML
+          </div>
+          <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+            {formatUsdCost(data.finops_summary.total_cost_usd)} / $
+            {data.finops_summary.budget_cap_usd.toFixed(0)} cap
           </div>
           <div className="mt-1 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
             {data.finops_summary.total_calls.toLocaleString()} calls ·{" "}
-            {data.finops_summary.failed_calls} failed
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
-          <div className="text-xs text-zinc-500 dark:text-zinc-400">
-            Golden Vision Eval
-          </div>
-          <div
-            className={`mt-1.5 text-2xl font-semibold ${
-              data.vision_eval.manifest_present
-                ? "text-emerald-700 dark:text-emerald-400"
-                : "text-rose-700 dark:text-rose-400"
-            }`}
-          >
-            {data.vision_eval.manifest_present
-              ? "Gates Armed"
-              : "Manifest Missing"}
-          </div>
-          <div className="mt-1 text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-            {data.vision_eval.positive_cases} pos /{" "}
-            {data.vision_eval.negative_trap_cases} traps (
-            {data.vision_eval.evaluated_samples} total)
+            {data.finops_summary.failed_calls} failed · YT ML:{" "}
+            {alertFeatures.length} PSI alert
           </div>
         </div>
       </section>
 
-      {/* PSI Feature Drift Chart + Table */}
-      <section className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-5">
+      {/* Suite Governance & Readiness Summary Card */}
+      <section
+        aria-labelledby="suite-governance-heading"
+        className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-3"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              PSI Feature Drift Monitor (Top 10 of {sortedDrift.length} Features)
-            </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Population Stability Index sorted descending against{" "}
-              {data.drift_report.reference_window} (Alert ≥ 0.25 · Warning ≥
-              0.10).
-            </p>
-          </div>
-          <span className="text-xs font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
-            Evaluated {data.drift_report.evaluated_at.slice(0, 10) || "n/a"}
+          <h3
+            id="suite-governance-heading"
+            className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+          >
+            Suite Governance &amp; Readiness Summary
+          </h3>
+          <span
+            className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+              lakehouseHealthy && auditHealthy
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
+            }`}
+          >
+            {lakehouseHealthy && auditHealthy
+              ? "Core Decision Pipelines Operational"
+              : "Governance Check Attention Needed"}
           </span>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          <div className="xl:col-span-6 h-[300px] w-full">
-            {chartsReady ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartDrift}
-                  layout="vertical"
-                  margin={{ top: 4, right: 16, left: 16, bottom: 0 }}
-                >
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke={gridStroke}
-                    horizontal={false}
-                  />
-                  <XAxis
-                    type="number"
-                    domain={[0, psiDomainMax]}
-                    tick={{ fill: tickFill, fontSize: 11 }}
-                    axisLine={{ stroke: gridStroke }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="feature_name"
-                    width={235}
-                    tick={{ fill: tickFill, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor:
-                        theme === "dark" ? "#18181b" : "#ffffff",
-                      borderColor: theme === "dark" ? "#3f3f46" : "#e4e4e7",
-                      borderRadius: "8px",
-                      fontSize: "12px",
-                    }}
-                    formatter={(val: unknown) => [
-                      Number(val).toFixed(4),
-                      "PSI",
-                    ]}
-                  />
-                  <ReferenceLine
-                    x={0.25}
-                    stroke="#e11d48"
-                    strokeDasharray="3 3"
-                  />
-                  <ReferenceLine
-                    x={0.1}
-                    stroke="#d97706"
-                    strokeDasharray="3 3"
-                  />
-                  <Bar
-                    dataKey="psi"
-                    name="PSI Score"
-                    radius={[0, 4, 4, 0]}
-                    barSize={16}
-                  >
-                    {chartDrift.map((entry) => (
-                      <Cell
-                        key={entry.feature_name}
-                        fill={
-                          entry.status === "alert"
-                            ? "#e11d48"
-                            : entry.status === "warning"
-                              ? "#d97706"
-                              : "#16a34a"
-                        }
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full w-full rounded-lg bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
-            )}
-          </div>
-
-          <div className="xl:col-span-6 overflow-x-auto max-h-[300px] overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                  <th className="py-2 pr-3 font-medium">Feature</th>
-                  <th className="py-2 px-3 font-medium text-right">PSI</th>
-                  <th className="py-2 px-3 font-medium text-right">
-                    Baseline Mean
-                  </th>
-                  <th className="py-2 px-3 font-medium text-right">
-                    Current Mean
-                  </th>
-                  <th className="py-2 pl-3 font-medium text-right">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                {tableDrift.map((row) => {
-                  const statusClasses =
-                    row.status === "alert"
-                      ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
-                      : row.status === "warning"
-                        ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
-                        : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300";
-                  return (
-                    <tr key={row.feature_name}>
-                      <td className="py-2.5 pr-3 font-mono text-zinc-900 dark:text-zinc-100">
-                        {row.feature_name}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-zinc-900 dark:text-zinc-100">
-                        {row.psi.toFixed(4)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
-                        {row.baseline_mean.toFixed(2)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
-                        {row.current_mean.toFixed(2)}
-                      </td>
-                      <td className="py-2.5 pl-3 text-right">
-                        <span
-                          className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium uppercase ${statusClasses}`}
-                        >
-                          {row.status}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+        <div className="space-y-2 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+          <p>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+              1. Paid Lakehouse, 1/K Attribution &amp; Live DuckDB HITL View:{" "}
+            </span>
+            {lakehouse
+              ? `Operational across ${lakehouse.markets.join(", ")} (${lakehouse.start_month ?? "2024-01"} to ${lakehouse.end_month ?? "2026-12"}, latest week ${lakehouse.latest_week ?? "n/a"}). All ${lakehouse.co_mention_occurrences.toLocaleString()} multi-brand occurrences out of ${lakehouse.total_occurrences.toLocaleString()} total ads split 1/K cleanly with ${lakehouse.attribution_conservation_passed ? "100.0%" : "unverified"} SOS/SOV conservation.`
+              : "Operational across DE, FR, and GB Gold Parquet tables and live DuckDB creative overrides."}
+          </p>
+          <p>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+              2. Step 4 Bayesian MMM Scope &amp; Seed-Chain Note:{" "}
+            </span>
+            Germany (`DE`) Tier-3 PyMC nutpie curves achieve in-sample{" "}
+            <span className="font-mono">R² 0.984–0.991</span> (cross-checked
+            against converged Tier-2 Ridge{" "}
+            <span className="font-mono">R² 0.87–0.91</span>), while seeded demo
+            chains (<span className="font-mono">2×100</span> draws) show{" "}
+            <span className="font-mono">R-hat &gt; 1.05</span>. United Kingdom
+            (`GB`) and France (`FR`) currently scale brand-matched `DE`
+            elasticity curves until native `GB`/`FR` MCMC artifacts land in
+            v0.2.0.
+          </p>
+          <p>
+            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+              3. Auxiliary Step 2 Organic YouTube Velocity PSI Drift:{" "}
+            </span>
+            {alertFeatures.length > 0 && topFeature
+              ? `${alertFeatures.length} T0 feature (${topFeature.feature_name}, PSI ${topFeature.psi.toFixed(4)} > 0.25) shifted due to recent EU OEM upload spikes (${data.total_scored_videos} scored videos, ${data.predicted_breakouts} breakouts). Paid SOS/SOV (Step 2), Vision Creative Tagging (Step 3), and MMM Budget Planning (Step 4) are 100% isolated and unaffected.`
+              : `All ${sortedDrift.length} monitored YouTube velocity features remain within stable PSI bounds.`}
+          </p>
         </div>
       </section>
 
-      {/* FinOps LLM Ledger + Golden Vision Eval Pass Gates */}
+      {/* 2x2 Governance Detail Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* FinOps LLM Ledger */}
-        <section className="xl:col-span-7 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-4">
+        {/* Panel 1: Bayesian MMM Readiness & Convergence Matrix */}
+        <section
+          aria-labelledby="mmm-gov-heading"
+          className="xl:col-span-7 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                FinOps LLM Ledger
+              <h3
+                id="mmm-gov-heading"
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+              >
+                Bayesian MMM Readiness &amp; Convergence Matrix
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                {data.finops_summary.period_label}
+                Per-brand Tier-3 PyMC nutpie fit, Tier-2 Ridge benchmark, MCMC
+                diagnostics, and regional curve coverage.
               </p>
             </div>
-            <div className="text-right font-mono tabular-nums">
-              <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                {formatUsdCost(data.finops_summary.total_cost_usd)} / $
-                {data.finops_summary.budget_cap_usd.toFixed(0)} cap
-              </div>
-              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                {finopsUtilizationPct.toFixed(1)}% utilized ·{" "}
-                {data.finops_summary.total_calls.toLocaleString()} calls ·{" "}
-                {data.finops_summary.failed_calls} failed
-              </div>
-            </div>
+            <Link
+              href="/mmm"
+              className="text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap"
+            >
+              Open Planner →
+            </Link>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400">
-                  <th className="py-2 pr-3 font-medium">Pipeline Stage</th>
-                  <th className="py-2 px-3 font-medium">SKU / Model</th>
-                  <th className="py-2 px-3 font-medium text-right">Calls</th>
-                  <th className="py-2 px-3 font-medium text-right">Failed</th>
-                  <th className="py-2 pl-3 font-medium text-right">
-                    Cost (USD)
+          <div
+            tabIndex={0}
+            role="region"
+            aria-labelledby="mmm-gov-heading"
+            className="overflow-x-auto max-h-[340px] rounded-lg border border-zinc-200 dark:border-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 dark:focus-visible:ring-zinc-100"
+          >
+            <table className="w-full text-left border-separate border-spacing-0 text-xs">
+              <thead className="sticky top-0 z-10 bg-zinc-50 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400">
+                <tr>
+                  <th className="py-2.5 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 sticky left-0 z-20 bg-zinc-50 dark:bg-zinc-900">
+                    Brand
+                  </th>
+                  <th className="py-2.5 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 whitespace-nowrap">
+                    Scope Coverage
+                  </th>
+                  <th className="py-2.5 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 text-right whitespace-nowrap">
+                    Tier-3 PyMC (R² / MAPE)
+                  </th>
+                  <th className="py-2.5 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 text-right whitespace-nowrap">
+                    Tier-2 Ridge R²
+                  </th>
+                  <th className="py-2.5 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 text-right whitespace-nowrap">
+                    MCMC (R-hat / ESS / Draws)
+                  </th>
+                  <th className="py-2.5 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 text-right whitespace-nowrap">
+                    Guardrails
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                {data.finops_summary.stages.map((st) => (
-                  <tr key={`${st.stage}-${st.model}`}>
-                    <td className="py-2.5 pr-3 font-medium text-zinc-900 dark:text-zinc-100">
-                      {st.stage}
+                {(mmmGov?.brands ?? []).map((row) => (
+                  <tr key={row.brand_id}>
+                    <th
+                      scope="row"
+                      className="py-2.5 px-3 font-semibold text-zinc-900 dark:text-zinc-100 sticky left-0 bg-white dark:bg-zinc-900 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80"
+                    >
+                      {row.brand_id}
+                    </th>
+                    <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                        Native: {row.native_markets.join(", ") || "—"}
+                      </span>
+                      <div className="text-zinc-500 dark:text-zinc-400">
+                        Scaled DE: {row.fallback_markets.join(", ") || "—"}
+                      </div>
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                      {st.model}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-900 dark:text-zinc-100 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">
+                      {row.tier3_r2 !== null ? row.tier3_r2.toFixed(3) : "—"} /{" "}
+                      {row.tier3_mape_pct !== null
+                        ? `${row.tier3_mape_pct.toFixed(2)}%`
+                        : "—"}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
-                      {st.calls.toLocaleString()}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">
+                      {row.tier2_r2 !== null ? row.tier2_r2.toFixed(3) : "—"}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400">
-                      {st.failed_calls}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">
+                      <span
+                        className={
+                          row.convergence_passed
+                            ? "text-emerald-700 dark:text-emerald-400 font-medium"
+                            : "text-amber-700 dark:text-amber-400 font-medium"
+                        }
+                      >
+                        {row.max_rhat !== null ? row.max_rhat.toFixed(2) : "—"}
+                      </span>{" "}
+                      <span className="text-zinc-500 dark:text-zinc-400">
+                        / {row.min_ess !== null ? row.min_ess.toFixed(1) : "—"}{" "}
+                        / {row.chains ?? 2}×{row.draws ?? 100}
+                      </span>
                     </td>
-                    <td className="py-2.5 pl-3 text-right font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100">
-                      {formatUsdCost(st.cost_usd)}
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">
+                      <span
+                        className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                          row.proxy_guardrail_armed
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                            : "border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400"
+                        }`}
+                      >
+                        {row.proxy_guardrail_armed
+                          ? "Proxy Guard Armed"
+                          : "Unarmed"}
+                      </span>
                     </td>
                   </tr>
                 ))}
+                {(!mmmGov || mmmGov.brands.length === 0) && (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="py-6 px-3 text-center text-zinc-500 dark:text-zinc-400"
+                    >
+                      No MMM governance matrix payload returned.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </section>
 
-        {/* Golden Vision Eval Pass Gates */}
-        <section className="xl:col-span-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-4">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Golden Vision Eval Pass Gates
-            </h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              {data.vision_eval.dataset_name} ·{" "}
-              {data.vision_eval.evaluated_samples} manifest cases
-            </p>
+        {/* Panel 2: Creative Dissection & Golden Vision Eval Gates */}
+        <section
+          aria-labelledby="vision-eval-heading"
+          className="xl:col-span-5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3
+                id="vision-eval-heading"
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+              >
+                Creative Dissection &amp; Golden Vision Eval Gates
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                {data.vision_eval.dataset_name} ·{" "}
+                {data.vision_eval.evaluated_samples} manifest cases
+              </p>
+            </div>
+            <Link
+              href="/creatives"
+              className="text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap"
+            >
+              Audit Creatives →
+            </Link>
           </div>
 
-          <div className="space-y-3">
+          {/* Live DuckDB Dissection & HITL Audit Breakdown */}
+          {creativeAudit && (
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-2">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Verified Assets
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {creativeAudit.verified_assets}/{creativeAudit.total_assets}
+                </div>
+              </div>
+              <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-2">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Trap Quarantined
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {creativeAudit.quarantined_unverified_assets}
+                </div>
+              </div>
+              <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-2">
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  HITL Overrides
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {creativeAudit.overridden_assets}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2.5">
             {data.vision_eval.gates.map((gate) => {
               const hasMeasured = gate.actual !== null && gate.passed !== null;
               const isHealthy = hasMeasured
@@ -473,7 +498,7 @@ export default function VelocityPage() {
               return (
                 <div
                   key={gate.metric_key}
-                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-3.5 flex items-center justify-between gap-3"
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-3 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -509,6 +534,313 @@ export default function VelocityPage() {
               );
             })}
           </div>
+        </section>
+
+        {/* Panel 3: FinOps LLM Cost Ledger & Market Attribution Checks */}
+        <section
+          aria-labelledby="finops-heading"
+          className="xl:col-span-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3
+                id="finops-heading"
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+              >
+                FinOps LLM Ledger &amp; Market Attribution Checks
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                {data.finops_summary.period_label}
+              </p>
+            </div>
+            <div className="text-right font-mono tabular-nums">
+              <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {formatUsdCost(data.finops_summary.total_cost_usd)} / $
+                {data.finops_summary.budget_cap_usd.toFixed(0)} cap
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {finopsUtilizationPct.toFixed(1)}% utilized ·{" "}
+                {data.finops_summary.total_calls.toLocaleString()} calls ·{" "}
+                {data.finops_summary.failed_calls} failed
+              </div>
+            </div>
+          </div>
+
+          <div
+            tabIndex={0}
+            role="region"
+            aria-labelledby="finops-heading"
+            className="overflow-x-auto max-h-[240px] rounded-lg border border-zinc-200 dark:border-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 dark:focus-visible:ring-zinc-100"
+          >
+            <table className="w-full text-left border-separate border-spacing-0 text-xs">
+              <thead className="sticky top-0 z-10 bg-zinc-50 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400">
+                <tr>
+                  <th className="py-2 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 sticky left-0 z-20 bg-zinc-50 dark:bg-zinc-900">
+                    Pipeline Stage
+                  </th>
+                  <th className="py-2 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800">
+                    SKU / Model
+                  </th>
+                  <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                    Calls
+                  </th>
+                  <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                    Failed
+                  </th>
+                  <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                    Cost (USD)
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                {data.finops_summary.stages.map((st) => (
+                  <tr key={`${st.stage}-${st.model}`}>
+                    <th
+                      scope="row"
+                      className="py-2.5 px-3 font-medium text-zinc-900 dark:text-zinc-100 sticky left-0 bg-white dark:bg-zinc-900 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80"
+                    >
+                      {st.stage}
+                    </th>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">
+                      {st.model}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300 border-b border-zinc-100 dark:border-zinc-800/80">
+                      {st.calls.toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400 border-b border-zinc-100 dark:border-zinc-800/80">
+                      {st.failed_calls}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-zinc-900 dark:text-zinc-100 border-b border-zinc-100 dark:border-zinc-800/80">
+                      {formatUsdCost(st.cost_usd)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 3-Market 1/K Attribution Conservation Verification Strip */}
+          {lakehouse && lakehouse.market_checks.length > 0 && (
+            <div className="space-y-2 pt-1">
+              <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Market 1/K Attribution Conservation (Gold Brand Monthly)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {lakehouse.market_checks.map((mc) => {
+                  const conserved =
+                    Math.abs(mc.sos_sum_pct - 100) <= 0.05 &&
+                    Math.abs(mc.sov_sum_pct - 100) <= 0.05;
+                  return (
+                    <div
+                      key={mc.country_iso}
+                      className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          {mc.country_name}
+                        </span>
+                        <span
+                          className={`font-mono text-[11px] font-medium ${
+                            conserved
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-rose-700 dark:text-rose-400"
+                          }`}
+                        >
+                          {mc.sos_sum_pct.toFixed(1)}% /{" "}
+                          {mc.sov_sum_pct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400">
+                        {formatCurrency(mc.total_spend_usd, true)} ·{" "}
+                        {formatCompactNumber(mc.total_impressions)} impr.
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Panel 4: Auxiliary Signal Monitor — Organic YouTube Velocity PSI Drift */}
+        <section
+          aria-labelledby="yt-drift-heading"
+          className="xl:col-span-6 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3
+                id="yt-drift-heading"
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+              >
+                Auxiliary Signal Monitor: Organic YouTube Velocity PSI Drift
+              </h3>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Top 8 of {sortedDrift.length} T0 features ({data.total_scored_videos}{" "}
+                scored · {data.predicted_breakouts} breakouts ·{" "}
+                {alertFeatures.length} alert / {warningFeatures.length} warn /{" "}
+                {okFeatures.length} ok).
+              </p>
+            </div>
+            <Link
+              href="/themes#youtube-momentum"
+              className="text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 whitespace-nowrap"
+            >
+              Step 2 Breakouts →
+            </Link>
+          </div>
+
+          <div className="h-[210px] w-full">
+            {chartsReady ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={chartDrift}
+                  layout="vertical"
+                  margin={{ top: 4, right: 16, left: 8, bottom: 0 }}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke={gridStroke}
+                    horizontal={false}
+                  />
+                  <XAxis
+                    type="number"
+                    domain={[0, psiDomainMax]}
+                    tick={{ fill: tickFill, fontSize: 11 }}
+                    axisLine={{ stroke: gridStroke }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="feature_name"
+                    width={210}
+                    tick={{ fill: tickFill, fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor:
+                        theme === "dark" ? "#18181b" : "#ffffff",
+                      borderColor: theme === "dark" ? "#3f3f46" : "#e4e4e7",
+                      borderRadius: "8px",
+                      fontSize: "12px",
+                    }}
+                    formatter={(val: unknown) => [
+                      Number(val).toFixed(4),
+                      "PSI",
+                    ]}
+                  />
+                  <ReferenceLine
+                    x={0.25}
+                    stroke="#e11d48"
+                    strokeDasharray="3 3"
+                  />
+                  <ReferenceLine
+                    x={0.1}
+                    stroke="#d97706"
+                    strokeDasharray="3 3"
+                  />
+                  <Bar
+                    dataKey="psi"
+                    name="PSI Score"
+                    radius={[0, 4, 4, 0]}
+                    barSize={14}
+                  >
+                    {chartDrift.map((entry) => (
+                      <Cell
+                        key={entry.feature_name}
+                        fill={
+                          entry.status === "alert"
+                            ? "#e11d48"
+                            : entry.status === "warning"
+                              ? "#d97706"
+                              : "#16a34a"
+                        }
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full w-full rounded-lg bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
+            )}
+          </div>
+
+          <details className="group rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/40">
+            <summary className="list-none [&::-webkit-details-marker]:hidden cursor-pointer select-none px-3.5 py-2.5 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 flex items-center gap-1.5">
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 transition-transform -rotate-90 group-open:rotate-0" />
+              <span>
+                Inspect all {tableDrift.length} YouTube velocity PSI features (
+                {data.drift_report.reference_window} · evaluated{" "}
+                {data.drift_report.evaluated_at.slice(0, 10) || "n/a"})
+              </span>
+            </summary>
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="YouTube velocity PSI feature drift table"
+              className="overflow-x-auto max-h-[260px] border-t border-zinc-200 dark:border-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 dark:focus-visible:ring-zinc-100"
+            >
+              <table className="w-full text-left border-separate border-spacing-0 text-xs">
+                <thead className="sticky top-0 z-10 bg-zinc-50 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400">
+                  <tr>
+                    <th className="py-2 px-3 font-medium border-b border-zinc-200 dark:border-zinc-800 sticky left-0 z-20 bg-zinc-50 dark:bg-zinc-900">
+                      Feature
+                    </th>
+                    <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                      PSI
+                    </th>
+                    <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                      Baseline Mean
+                    </th>
+                    <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                      Current Mean
+                    </th>
+                    <th className="py-2 px-3 font-medium text-right border-b border-zinc-200 dark:border-zinc-800">
+                      Status
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                  {tableDrift.map((row) => {
+                    const statusClasses =
+                      row.status === "alert"
+                        ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-300"
+                        : row.status === "warning"
+                          ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-300"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300";
+                    return (
+                      <tr key={row.feature_name}>
+                        <th
+                          scope="row"
+                          className="py-2 px-3 font-mono font-normal text-zinc-900 dark:text-zinc-100 sticky left-0 bg-white dark:bg-zinc-900 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80"
+                        >
+                          {row.feature_name}
+                        </th>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-zinc-900 dark:text-zinc-100 border-b border-zinc-100 dark:border-zinc-800/80">
+                          {row.psi.toFixed(4)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-zinc-600 dark:text-zinc-400 border-b border-zinc-100 dark:border-zinc-800/80">
+                          {row.baseline_mean.toFixed(2)}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-zinc-700 dark:text-zinc-300 border-b border-zinc-100 dark:border-zinc-800/80">
+                          {row.current_mean.toFixed(2)}
+                        </td>
+                        <td className="py-2 px-3 text-right border-b border-zinc-100 dark:border-zinc-800/80">
+                          <span
+                            className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium uppercase ${statusClasses}`}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </details>
         </section>
       </div>
     </div>

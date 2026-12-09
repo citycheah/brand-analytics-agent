@@ -480,10 +480,79 @@ export interface VisionEvalGate {
   passed: boolean | null;
 }
 
+export interface LakehouseMarketCheck {
+  country_iso: string;
+  country_name: string;
+  total_spend_usd: number;
+  total_impressions: number;
+  sos_sum_pct: number;
+  sov_sum_pct: number;
+}
+
+export interface LakehouseHealthSummary {
+  markets: string[];
+  market_count: number;
+  brand_count: number;
+  month_count: number;
+  start_month: string | null;
+  end_month: string | null;
+  weekly_delivery_rows: number;
+  iso_weeks: number;
+  latest_week: string | null;
+  total_occurrences: number;
+  co_mention_occurrences: number;
+  market_checks: LakehouseMarketCheck[];
+  attribution_conservation_passed: boolean;
+  status: 'healthy' | 'warning';
+}
+
+export interface CreativeAuditHealthSummary {
+  total_assets: number;
+  verified_assets: number;
+  quarantined_unverified_assets: number;
+  overridden_assets: number;
+  audit_coverage_pct: number;
+  status: 'healthy' | 'warning';
+}
+
+export interface MmmBrandGovernanceRow {
+  brand_id: string;
+  native_markets: string[];
+  fallback_markets: string[];
+  champion_tier: string;
+  tier3_r2: number | null;
+  tier3_mape_pct: number | null;
+  tier2_r2: number | null;
+  chains: number | null;
+  draws: number | null;
+  max_rhat: number | null;
+  min_ess: number | null;
+  divergences: number | null;
+  convergence_passed: boolean;
+  proxy_guardrail_armed: boolean;
+}
+
+export interface MmmGovernanceSummary {
+  native_scope_count: number;
+  total_target_scopes: number;
+  fallback_scope_count: number;
+  all_converged: boolean;
+  proxy_guardrail_armed: boolean;
+  brands: MmmBrandGovernanceRow[];
+  status: 'healthy' | 'warning';
+}
+
+export interface SuiteHealthSummary {
+  lakehouse: LakehouseHealthSummary;
+  creative_audit: CreativeAuditHealthSummary;
+  mmm_governance: MmmGovernanceSummary;
+}
+
 export interface VelocityResponse {
   total_scored_videos: number;
   predicted_breakouts: number;
   breakout_queue: VelocityBreakoutItem[];
+  suite_health?: SuiteHealthSummary;
   drift_report: {
     evaluated_at: string;
     reference_window: string;

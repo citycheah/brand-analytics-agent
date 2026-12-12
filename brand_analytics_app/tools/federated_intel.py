@@ -1058,6 +1058,24 @@ def _normalize_mmm_proposed_spend(
     return out
 
 
+def _infer_mmm_capabilities(
+    lakehouse: Path,
+    primary_curves: dict[str, Any],
+) -> tuple[bool, str]:
+    """Infers `(has_conversions_panel, dataset_mode)` from primary MMM curves & lakehouse markers."""
+    primary_is_proxy = bool(primary_curves.get("is_proxy_outcome", False)) or (
+        str(primary_curves.get("outcome_metric_name") or "").strip().lower() == "google_trends_index"
+    )
+    has_conversions_panel = not primary_is_proxy
+    is_real_public = (
+        primary_is_proxy
+        or bool(primary_curves.get("is_spend_modeled", False))
+        or (lakehouse / "apify_ledger.csv").exists()
+    )
+    dataset_mode = "real_public" if is_real_public else "synthetic_dgp"
+    return has_conversions_panel, dataset_mode
+
+
 def run_mmm_what_if_simulation(
     brand_id: str = "BMW",
     country: str = "Germany",
@@ -1109,7 +1127,16 @@ def run_mmm_what_if_simulation(
             scope_dir = lakehouse / "gold" / "mmm_artifacts" / scopes[0]["scope_key"]
             using_fallback_scope = True
 
-    requested_proxy = panel_type.lower().strip() in ("google_trends_proxy", "proxy")
+    primary_curves_path = scope_dir / "response_curves.json"
+    primary_curves = json.loads(primary_curves_path.read_text(encoding="utf-8"))
+    has_conversions_panel, dataset_mode = _infer_mmm_capabilities(lakehouse, primary_curves)
+
+    req_panel = panel_type.lower().strip()
+    if req_panel == "auto":
+        requested_proxy = not has_conversions_panel
+    else:
+        requested_proxy = req_panel in ("google_trends_proxy", "proxy")
+
     if requested_proxy and (scope_dir / "response_curves_proxy.json").exists():
         curves_path = scope_dir / "response_curves_proxy.json"
         diagnostics_path = (
@@ -1118,15 +1145,23 @@ def run_mmm_what_if_simulation(
             else scope_dir / "mmm_diagnostics.json"
         )
     else:
-        curves_path = scope_dir / "response_curves.json"
+        curves_path = primary_curves_path
         diagnostics_path = scope_dir / "mmm_diagnostics.json"
 
-    response_curves = json.loads(curves_path.read_text(encoding="utf-8"))
+    response_curves = (
+        primary_curves
+        if curves_path == primary_curves_path
+        else json.loads(curves_path.read_text(encoding="utf-8"))
+    )
     diagnostics = (
         json.loads(diagnostics_path.read_text(encoding="utf-8")) if diagnostics_path.exists() else {}
     )
 
-    is_proxy = requested_proxy or bool(response_curves.get("is_proxy_outcome", False))
+    is_proxy = (
+        requested_proxy
+        or bool(response_curves.get("is_proxy_outcome", False))
+        or (not has_conversions_panel)
+    )
     if is_proxy:
         response_curves = {
             **response_curves,
@@ -1140,7 +1175,13 @@ def run_mmm_what_if_simulation(
             ),
         }
 
-    valid_channels = set((response_curves.get("channels") or {}).keys())
+    champion_tier = str(
+        response_curves.get("champion_tier")
+        or diagnostics.get("champion_tier")
+        or "tier3_bayesian_pymc_nutpie"
+    )
+    active_channels = list((response_curves.get("channels") or {}).keys())
+    valid_channels = set(active_channels)
     normalized_proposed = _normalize_mmm_proposed_spend(proposed_spend_by_channel, valid_channels)
     effective_proposed = (
         {}
@@ -1163,6 +1204,10 @@ def run_mmm_what_if_simulation(
             "used_fallback_scope": using_fallback_scope,
         },
         "panel_type": "google_trends_proxy" if is_proxy else "conversions",
+        "has_conversions_panel": has_conversions_panel,
+        "dataset_mode": dataset_mode,
+        "champion_tier": champion_tier,
+        "active_channels": active_channels,
         "is_proxy_outcome": is_proxy,
         "is_spend_modeled": bool(response_curves.get("is_spend_modeled", False)),
         "roas_claim_blocked": bool(response_curves.get("roas_claim_blocked", is_proxy)),
@@ -1417,6 +1462,7 @@ def get_portal_system_health(
     target_markets = ("DE", "GB", "FR")
     mmm_root = lakehouse / "gold" / "mmm_artifacts"
     brand_rows: list[dict[str, Any]] = []
+    detected_dataset_mode = "real_public" if (lakehouse / "apify_ledger.csv").exists() else "synthetic_dgp"
     for b_name in target_brands:
         native_markets = [
             m for m in target_markets if (mmm_root / f"{b_name}_{m}" / "response_curves.json").exists()
@@ -1431,11 +1477,37 @@ def get_portal_system_health(
         diag_data: dict[str, Any] = {}
         if diag_dir and (diag_dir / "mmm_diagnostics.json").exists():
             diag_data = json.loads((diag_dir / "mmm_diagnostics.json").read_text(encoding="utf-8"))
+        if diag_dir and (diag_dir / "response_curves.json").exists():
+            rc_sample = json.loads((diag_dir / "response_curves.json").read_text(encoding="utf-8"))
+            _, mode_sample = _infer_mmm_capabilities(lakehouse, rc_sample)
+            if mode_sample == "real_public":
+                detected_dataset_mode = "real_public"
 
         ladder = diag_data.get("ladder_comparison") or []
         tier3 = next((r for r in ladder if r.get("tier") == "tier3_bayesian_pymc_nutpie"), {})
         tier2 = next((r for r in ladder if r.get("tier") == "tier2_ridge_adstock_hill"), {})
-        proxy_armed = bool(diag_dir and (diag_dir / "response_curves_proxy.json").exists())
+        proxy_armed = bool(
+            native_markets
+            and all((mmm_root / f"{b_name}_{m}" / "response_curves_proxy.json").exists() for m in native_markets)
+        )
+
+        # Check convergence across all native scopes for this brand
+        scope_convergences: list[bool] = []
+        for m in native_markets:
+            m_diag_path = mmm_root / f"{b_name}_{m}" / "mmm_diagnostics.json"
+            if not m_diag_path.exists():
+                scope_convergences.append(False)
+                continue
+            m_diag = json.loads(m_diag_path.read_text(encoding="utf-8"))
+            if "convergence_passed" in m_diag:
+                scope_convergences.append(bool(m_diag["convergence_passed"]))
+            else:
+                m_t3 = next(
+                    (r for r in (m_diag.get("ladder_comparison") or []) if r.get("tier") == "tier3_bayesian_pymc_nutpie"),
+                    {},
+                )
+                scope_convergences.append(bool(m_t3.get("convergence_passed", False)))
+        brand_converged = bool(scope_convergences and all(scope_convergences))
 
         brand_rows.append(
             {
@@ -1451,7 +1523,7 @@ def get_portal_system_health(
                 "max_rhat": _finite_float(tier3.get("max_rhat")),
                 "min_ess": _finite_float(tier3.get("min_ess")),
                 "divergences": int(tier3["divergences"]) if tier3.get("divergences") is not None else None,
-                "convergence_passed": bool(tier3.get("convergence_passed", False)),
+                "convergence_passed": brand_converged,
                 "proxy_guardrail_armed": proxy_armed,
             }
         )
@@ -1467,6 +1539,7 @@ def get_portal_system_health(
         "fallback_scope_count": fallback_scope_count,
         "all_converged": all_converged,
         "proxy_guardrail_armed": proxy_guardrail_armed,
+        "dataset_mode": detected_dataset_mode,
         "brands": brand_rows,
         "status": "healthy" if fallback_scope_count == 0 and all_converged else "warning",
     }
@@ -1496,7 +1569,9 @@ def get_portal_overview(
     )
     ops = get_velocity_breakout_alerts_and_ops(top_k=5)
     ops_brand = get_velocity_breakout_alerts_and_ops(top_k=50, brand_id=canon_brand)
-    mmm = run_mmm_what_if_simulation(brand_id=canon_brand, country=country, optimize=False)
+    mmm = run_mmm_what_if_simulation(
+        brand_id=canon_brand, country=country, optimize=False, panel_type="auto"
+    )
     lakehouse = get_lakehouse_root()
     live_audit = _compute_audit_coverage_by_brand(lakehouse)
     brand_audit = _compute_brand_asset_audit_counts(lakehouse, canon_brand)
@@ -1545,8 +1620,17 @@ def get_portal_overview(
     as_of_date = str(ops.get("drift_report", {}).get("generated_at_utc") or "")[:10] or "Live Lakehouse"
     fatigue_summary = themes_market.get("fatigue_summary", {})
 
+    mmm_champion_tier = str(mmm.get("champion_tier") or "tier2_ridge_adstock_hill")
+    mmm_has_conversions = bool(mmm.get("has_conversions_panel", True))
+    mmm_dataset_mode = str(mmm.get("dataset_mode") or "synthetic_dgp")
+    mmm_active_channels = list(mmm.get("active_channels") or [])
+
     return {
         "status": "success",
+        "has_conversions_panel": mmm_has_conversions,
+        "dataset_mode": mmm_dataset_mode,
+        "champion_tier": mmm_champion_tier,
+        "active_channels": mmm_active_channels,
         "market_highlight": {
             "country_iso": country_iso,
             "country_name": country_name,
@@ -1570,7 +1654,10 @@ def get_portal_overview(
         "mmm_highlight": {
             "brand_id": mmm.get("artifact_scope", {}).get("brand_id"),
             "country_iso": mmm.get("artifact_scope", {}).get("country_iso"),
-            "champion_tier": "tier3_bayesian_pymc_nutpie",
+            "champion_tier": mmm_champion_tier,
+            "has_conversions_panel": mmm_has_conversions,
+            "dataset_mode": mmm_dataset_mode,
+            "active_channels": mmm_active_channels,
             "ladder_comparison": mmm.get("ladder_comparison", []),
             "is_proxy_outcome": mmm.get("is_proxy_outcome", False),
         },

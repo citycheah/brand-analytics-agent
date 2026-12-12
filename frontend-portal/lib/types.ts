@@ -109,6 +109,10 @@ export type HookType =
 
 export type MmmPanelType = 'conversions' | 'google_trends_proxy';
 
+export type MmmPanelRequestType = MmmPanelType | 'auto';
+
+export type DatasetMode = 'real_public' | 'synthetic_dgp';
+
 export type MmmChannelKey =
   | 'own_spend_meta_usd'
   | 'own_spend_youtube_usd'
@@ -194,6 +198,10 @@ export interface PortalOverviewResponse {
   youtube_breakouts_count: number;
   top_breakout_velocity_x: number;
   as_of_date: string;
+  has_conversions_panel?: boolean;
+  dataset_mode?: DatasetMode;
+  champion_tier?: string;
+  active_channels?: MmmChannelKey[];
   brand_highlight?: BrandHighlightOverview;
   date_window?: DateWindowSummary;
 }
@@ -405,7 +413,7 @@ export interface MmmSimulationRequest {
   brand_id: BrandId;
   country: string;
   total_budget_usd: number;
-  proposed_spend_by_channel: Record<MmmChannelKey, number>;
+  proposed_spend_by_channel: Partial<Record<MmmChannelKey, number>>;
   optimize: boolean;
   panel_type: MmmPanelType;
 }
@@ -415,6 +423,10 @@ export interface MmmResponse {
   brand_name: string;
   country: string;
   panel_type: MmmPanelType;
+  has_conversions_panel?: boolean;
+  dataset_mode?: DatasetMode;
+  champion_tier?: string;
+  active_channels?: MmmChannelKey[];
   artifact_scope?: {
     brand_id?: string;
     country_iso?: string;
@@ -538,6 +550,7 @@ export interface MmmGovernanceSummary {
   fallback_scope_count: number;
   all_converged: boolean;
   proxy_guardrail_armed: boolean;
+  dataset_mode?: DatasetMode;
   brands: MmmBrandGovernanceRow[];
   status: 'healthy' | 'warning';
 }

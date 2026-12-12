@@ -18,6 +18,8 @@ import {
   toBackendBrand,
   toUiBrandId,
 } from './api';
+import { optimizeBudgetAllocation } from './analytics';
+import type { MmmChannelCurve } from './types';
 
 test('brand translation and wearout normalization handle backend variants cleanly', () => {
   assert.equal(toBackendBrand('bmw'), 'BMW');
@@ -878,4 +880,98 @@ test('UX v2 adapters map brand_highlight overview, >=56 wearout cutoff, creative
   assert.equal(velWithSuite.suite_health?.lakehouse.market_count, 3);
   assert.equal(velWithSuite.suite_health?.creative_audit.verified_assets, 49);
   assert.equal(velWithSuite.suite_health?.mmm_governance.native_scope_count, 4);
+});
+
+test('3-channel optimizeBudgetAllocation, Tier-2 champion_tier propagation, and proxy capabilities work cleanly', () => {
+  const threeChannels = {
+    own_spend_meta_usd: {
+      channel_key: 'own_spend_meta_usd',
+      channel_label: 'Meta Paid Social',
+      alpha: 1.3,
+      half_saturation_k: 2000,
+      max_contribution: 120,
+      baseline_spend_usd: 1800,
+      min_spend_usd: 0,
+      max_spend_usd: 5000,
+      curve_points: [],
+    } satisfies MmmChannelCurve,
+    own_spend_youtube_usd: {
+      channel_key: 'own_spend_youtube_usd',
+      channel_label: 'YouTube Video',
+      alpha: 1.4,
+      half_saturation_k: 1800,
+      max_contribution: 140,
+      baseline_spend_usd: 1500,
+      min_spend_usd: 0,
+      max_spend_usd: 5000,
+      curve_points: [],
+    } satisfies MmmChannelCurve,
+    own_spend_tiktok_usd: {
+      channel_key: 'own_spend_tiktok_usd',
+      channel_label: 'TikTok Short-Form',
+      alpha: 1.2,
+      half_saturation_k: 1400,
+      max_contribution: 95,
+      baseline_spend_usd: 1200,
+      min_spend_usd: 0,
+      max_spend_usd: 5000,
+      curve_points: [],
+    } satisfies MmmChannelCurve,
+  };
+
+  const opt = optimizeBudgetAllocation(threeChannels, 4500);
+  const sum = Object.values(opt).reduce((a, b) => a + b, 0);
+  assert.equal(sum, 4500);
+  assert.equal('own_spend_display_usd' in opt, false);
+
+  const mmmTier2 = adaptMmmResponse({
+    artifact_scope: { brand_id: 'BMW', country_iso: 'DE', used_fallback_scope: false },
+    panel_type: 'google_trends_proxy',
+    has_conversions_panel: false,
+    dataset_mode: 'real_public',
+    champion_tier: 'tier2_ridge_adstock_hill',
+    active_channels: ['own_spend_meta_usd', 'own_spend_youtube_usd', 'own_spend_tiktok_usd'],
+    is_proxy_outcome: true,
+    roas_claim_blocked: true,
+    roi_label: 'proxy_index_only',
+    disclaimer: 'Proxy guardrail active',
+    channels: {
+      own_spend_meta_usd: { baseline_weekly_spend_usd: 1800, beta: 120, ec50_usd: 2000, slope: 1.3 },
+      own_spend_youtube_usd: { baseline_weekly_spend_usd: 1500, beta: 140, ec50_usd: 1800, slope: 1.4 },
+      own_spend_tiktok_usd: { baseline_weekly_spend_usd: 1200, beta: 95, ec50_usd: 1400, slope: 1.2 },
+    },
+    theme_attribution: [],
+    ladder_comparison: [
+      { tier: 'tier1_spend_proportional', rmse: 6.1, mape_pct: 8.2, r2: 0.42 },
+      { tier: 'tier2_ridge_adstock_hill', rmse: 2.3, mape_pct: 3.1, r2: 0.88 },
+      { tier: 'tier3_bayesian_pymc_nutpie', rmse: 2.1, mape_pct: 2.9, r2: 0.90, max_rhat: 1.14, convergence_passed: false },
+    ],
+    simulation: {
+      baseline_total_spend_usd: 4500,
+      simulated_total_spend_usd: 4500,
+      baseline_total_contribution: 180,
+      simulated_total_contribution: 180,
+      expected_outcome_lift_pct: 0,
+      channels: [],
+    },
+  });
+
+  assert.equal(mmmTier2.has_conversions_panel, false);
+  assert.equal(mmmTier2.dataset_mode, 'real_public');
+  assert.equal(mmmTier2.champion_tier, 'tier2_ridge_adstock_hill');
+  assert.equal(mmmTier2.active_channels?.length, 3);
+  assert.equal(mmmTier2.ladder_comparison[1].selected, true);
+  assert.equal(mmmTier2.ladder_comparison[2].selected, false);
+
+  const prompts3ch = buildCopilotSuggestedPrompts('bmw', 'Germany', mmmTier2.active_channels);
+  assert.ok(prompts3ch.some((p) => p.includes('50% of Meta spend evenly into YouTube & TikTok')));
+  assert.ok(!prompts3ch.some((p) => p.includes('Display spend')));
+
+  const prompts4ch = buildCopilotSuggestedPrompts('bmw', 'Germany', [
+    'own_spend_meta_usd',
+    'own_spend_youtube_usd',
+    'own_spend_tiktok_usd',
+    'own_spend_display_usd',
+  ]);
+  assert.ok(prompts4ch.some((p) => p.includes('50% of Display spend')));
 });

@@ -1,0 +1,46 @@
+{
+  "brand_id": "BMW",
+  "country_iso": "GB",
+  "outcome_metric_name": "google_trends_index",
+  "is_proxy_outcome": true,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": true,
+  "roi_label": "proxy_index_only",
+  "excluded_interpolated_rows": 0,
+  "interpolation_fallback_used": false,
+  "active_spend_weeks": 156,
+  "convergence_passed": true,
+  "champion_tier": "tier3_bayesian_pymc_nutpie",
+  "ladder_comparison": [
+    {
+      "tier": "tier1_spend_proportional",
+      "rmse": 6.9,
+      "mape_pct": 7.4146,
+      "r2": 0.3716,
+      "method": "proportional_spend_allocation"
+    },
+    {
+      "tier": "tier2_ridge_adstock_hill",
+      "rmse": 3.5583,
+      "mape_pct": 3.5976,
+      "r2": 0.8329,
+      "optimizer_success": true,
+      "alpha": 2.0
+    },
+    {
+      "tier": "tier3_bayesian_pymc_nutpie",
+      "rmse": 1.9333,
+      "mape_pct": 1.8565,
+      "r2": 0.9507,
+      "sampler": "nutpie",
+      "chains": 2,
+      "draws": 400,
+      "tune": 400,
+      "max_rhat": 1.0129,
+      "min_ess": 207.3,
+      "divergences": 0,
+      "excluded_interpolated_rows": 0,
+      "convergence_passed": true
+    }
+  ]
+}

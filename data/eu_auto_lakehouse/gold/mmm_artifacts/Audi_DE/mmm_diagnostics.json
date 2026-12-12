@@ -7,6 +7,9 @@
   "roas_claim_blocked": false,
   "roi_label": "incremental_roas",
   "excluded_interpolated_rows": 0,
+  "interpolation_fallback_used": false,
+  "active_spend_weeks": 156,
+  "convergence_passed": true,
   "champion_tier": "tier3_bayesian_pymc_nutpie",
   "ladder_comparison": [
     {
@@ -26,18 +29,18 @@
     },
     {
       "tier": "tier3_bayesian_pymc_nutpie",
-      "rmse": 9.0927,
-      "mape_pct": 1.0688,
-      "r2": 0.9835,
+      "rmse": 9.0732,
+      "mape_pct": 1.0694,
+      "r2": 0.9836,
       "sampler": "nutpie",
       "chains": 2,
-      "draws": 100,
-      "tune": 100,
-      "max_rhat": 1.3504,
-      "min_ess": 5.3,
-      "divergences": 2,
+      "draws": 400,
+      "tune": 400,
+      "max_rhat": 1.0152,
+      "min_ess": 89.5,
+      "divergences": 0,
       "excluded_interpolated_rows": 0,
-      "convergence_passed": false
+      "convergence_passed": true
     }
   ]
 }

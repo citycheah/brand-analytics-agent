@@ -1,0 +1,117 @@
+{
+  "brand_id": "BMW",
+  "country_iso": "FR",
+  "outcome_metric_name": "google_trends_index",
+  "outcome_source": "google_trends_proxy",
+  "is_proxy_outcome": true,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": true,
+  "roi_label": "proxy_index_only",
+  "disclaimer": "Outcome is `google_trends_index` (search interest proxy). Financial ROAS claims are blocked; report directional elasticity and relative index lift only.",
+  "interpolation_fallback_used": false,
+  "champion_tier": "tier3_bayesian_pymc_nutpie",
+  "channels": {
+    "own_spend_meta_usd": {
+      "baseline_weekly_spend_usd": 15294.6,
+      "beta": 36.926,
+      "ec50_usd": 24940.23,
+      "slope": 1.4166,
+      "adstock_lambda": 0.2951,
+      "total_spend_usd": 2385957.45,
+      "total_contribution": 2071.52,
+      "roas_mean": 0.8682,
+      "roas_sd": 0.4089,
+      "roas_hdi_90": [
+        0.3312,
+        1.4187
+      ]
+    },
+    "own_spend_youtube_usd": {
+      "baseline_weekly_spend_usd": 14852.8,
+      "beta": 56.7108,
+      "ec50_usd": 9749.41,
+      "slope": 1.1435,
+      "adstock_lambda": 0.5697,
+      "total_spend_usd": 2317036.39,
+      "total_contribution": 5714.1,
+      "roas_mean": 2.4661,
+      "roas_sd": 0.9866,
+      "roas_hdi_90": [
+        0.9616,
+        3.9578
+      ]
+    },
+    "own_spend_tiktok_usd": {
+      "baseline_weekly_spend_usd": 8986.41,
+      "beta": 29.1685,
+      "ec50_usd": 12916.13,
+      "slope": 1.1631,
+      "adstock_lambda": 0.1768,
+      "total_spend_usd": 1401879.5,
+      "total_contribution": 1948.43,
+      "roas_mean": 1.3899,
+      "roas_sd": 0.7586,
+      "roas_hdi_90": [
+        0.3892,
+        2.379
+      ]
+    },
+    "own_spend_display_usd": {
+      "baseline_weekly_spend_usd": 7745.57,
+      "beta": 11.7893,
+      "ec50_usd": 16905.03,
+      "slope": 1.4587,
+      "adstock_lambda": 0.0815,
+      "total_spend_usd": 1208309.6,
+      "total_contribution": 481.96,
+      "roas_mean": 0.3989,
+      "roas_sd": 0.2268,
+      "roas_hdi_90": [
+        0.1403,
+        0.6373
+      ]
+    }
+  },
+  "theme_attribution": [
+    {
+      "theme_label": "EV Range & Charging Infrastructure",
+      "total_spend_usd": 2247900.84,
+      "spend_share_pct": 30.74,
+      "incremental_per_1k_usd": 0.1826,
+      "estimated_contribution": 410.56,
+      "contribution_share_pct": 24.1
+    },
+    {
+      "theme_label": "BMW Bespoke Cabin Craftsmanship",
+      "total_spend_usd": 1452466.64,
+      "spend_share_pct": 19.86,
+      "incremental_per_1k_usd": 0.271,
+      "estimated_contribution": 393.67,
+      "contribution_share_pct": 23.11
+    },
+    {
+      "theme_label": "BMW Motorsport & Track Heritage",
+      "total_spend_usd": 1192292.92,
+      "spend_share_pct": 16.3,
+      "incremental_per_1k_usd": 0.3222,
+      "estimated_contribution": 384.11,
+      "contribution_share_pct": 22.55
+    },
+    {
+      "theme_label": "Autonomous & ADAS Safety Tech",
+      "total_spend_usd": 872554.67,
+      "spend_share_pct": 11.93,
+      "incremental_per_1k_usd": 0.3264,
+      "estimated_contribution": 284.82,
+      "contribution_share_pct": 16.72
+    },
+    {
+      "theme_label": "0% APR Flexible Lease Offer",
+      "total_spend_usd": 1547967.88,
+      "spend_share_pct": 21.17,
+      "incremental_per_1k_usd": 0.1487,
+      "estimated_contribution": 230.16,
+      "contribution_share_pct": 13.51
+    }
+  ]
+}

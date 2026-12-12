@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,7 @@ async def test_query_stream_dual_mode_routing_and_session_isolation(
 
 
 def test_mmm_regional_fallback_preserves_brand_and_overview_scopes_by_brand_market(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert WORKSPACE_LAKEHOUSE.exists()
@@ -128,8 +130,19 @@ def test_mmm_regional_fallback_preserves_brand_and_overview_scopes_by_brand_mark
     assert mmm["status"] == "success"
     assert mmm["requested_scope"] == {"brand_id": "Porsche", "country_iso": "FR"}
     assert mmm["artifact_scope"]["brand_id"] == "Porsche"
-    assert mmm["artifact_scope"]["country_iso"] == "DE"
-    assert mmm["artifact_scope"]["used_fallback_scope"] is True
+    assert mmm["artifact_scope"]["country_iso"] == "FR"
+    assert mmm["artifact_scope"]["used_fallback_scope"] is False
+
+    # Verify DE regional fallback still preserves brand when a regional scope is absent
+    partial_lh = tmp_path / "partial_lh"
+    shutil.copytree(WORKSPACE_LAKEHOUSE, partial_lh)
+    shutil.rmtree(partial_lh / "gold" / "mmm_artifacts" / "Porsche_FR", ignore_errors=True)
+    monkeypatch.setenv("INTEL_LAKEHOUSE_DIR", str(partial_lh))
+    mmm_fb = run_mmm_what_if_simulation(brand_id="Porsche", country="France", optimize=False)
+    assert mmm_fb["artifact_scope"]["brand_id"] == "Porsche"
+    assert mmm_fb["artifact_scope"]["country_iso"] == "DE"
+    assert mmm_fb["artifact_scope"]["used_fallback_scope"] is True
+    monkeypatch.setenv("INTEL_LAKEHOUSE_DIR", str(WORKSPACE_LAKEHOUSE))
 
     ov = get_portal_overview(
         country="France",
@@ -246,7 +259,7 @@ async def test_portal_system_health_aggregates_all_four_suite_pillars(
     assert ca["verified_assets"] >= 49
 
     mg = suite_health["mmm_governance"]
-    assert mg["native_scope_count"] == 4
+    assert mg["native_scope_count"] == 12
     assert mg["total_target_scopes"] == 12
     assert len(mg["brands"]) == 4
     assert all(row["tier3_r2"] is not None and row["tier3_r2"] > 0.95 for row in mg["brands"])

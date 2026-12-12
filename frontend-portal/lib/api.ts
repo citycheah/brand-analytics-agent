@@ -12,6 +12,7 @@ import {
   type CountryName,
   type CreativeItem,
   type CreativesResponse,
+  type DatasetMode,
   type DateWindowSummary,
   type FatigueAlertItem,
   type FinopsStageBreakdown,
@@ -21,6 +22,7 @@ import {
   type MmmChannelKey,
   type MmmCurvePoint,
   type MmmLadderRow,
+  type MmmPanelRequestType,
   type MmmPanelType,
   type MmmResponse,
   type MmmSimulationChannelRow,
@@ -300,6 +302,10 @@ export interface RawMmmResponse {
     used_fallback_scope?: boolean;
   };
   panel_type: string;
+  has_conversions_panel?: boolean;
+  dataset_mode?: DatasetMode;
+  champion_tier?: string;
+  active_channels?: string[];
   is_proxy_outcome?: boolean;
   is_spend_modeled?: boolean;
   roas_claim_blocked: boolean;
@@ -405,6 +411,19 @@ export interface RawVelocityResponse {
 }
 
 export interface RawPortalOverview {
+  has_conversions_panel?: boolean;
+  dataset_mode?: DatasetMode;
+  champion_tier?: string;
+  active_channels?: string[];
+  mmm_highlight?: {
+    brand_id?: string;
+    country_iso?: string;
+    champion_tier?: string;
+    has_conversions_panel?: boolean;
+    dataset_mode?: DatasetMode;
+    active_channels?: string[];
+    is_proxy_outcome?: boolean;
+  };
   market_highlight: {
     country_iso?: string;
     country_name?: string;
@@ -583,6 +602,12 @@ export function adaptOverviewResponse(
       as_of_date: rawBh.as_of_date || 'Live Lakehouse',
     };
 
+    const activeChannels = (
+      ov.active_channels ??
+      ov.mmm_highlight?.active_channels ??
+      []
+    ) as MmmChannelKey[];
+
     return {
       germany_ad_spend_usd: ov.market_highlight?.total_spend_usd ?? 0,
       germany_ad_spend_impressions: ov.market_highlight?.total_impressions ?? 0,
@@ -598,6 +623,11 @@ export function adaptOverviewResponse(
       youtube_breakouts_count: ov.velocity_highlight?.predicted_breakouts ?? 0,
       top_breakout_velocity_x: brandHighlight.top_breakout_velocity_x,
       as_of_date: brandHighlight.as_of_date,
+      has_conversions_panel:
+        ov.has_conversions_panel ?? ov.mmm_highlight?.has_conversions_panel,
+      dataset_mode: ov.dataset_mode ?? ov.mmm_highlight?.dataset_mode,
+      champion_tier: ov.champion_tier ?? ov.mmm_highlight?.champion_tier,
+      active_channels: activeChannels.length > 0 ? activeChannels : undefined,
       brand_highlight: brandHighlight,
       date_window: ov.date_window,
     };
@@ -1092,6 +1122,7 @@ export function adaptMmmResponse(raw: RawMmmResponse): MmmResponse {
     })
   );
 
+  const championTier = raw.champion_tier || 'tier3_bayesian_pymc_nutpie';
   const ladderComparison: MmmLadderRow[] = (raw.ladder_comparison ?? []).map((row) => ({
     tier: row.tier,
     label: LADDER_LABELS[row.tier] ?? row.tier,
@@ -1102,8 +1133,14 @@ export function adaptMmmResponse(raw: RawMmmResponse): MmmResponse {
     min_ess: row.min_ess ?? null,
     divergences: row.divergences ?? null,
     convergence_passed: row.convergence_passed,
-    selected: row.tier === 'tier3_bayesian_pymc_nutpie',
+    selected: row.tier === championTier,
   }));
+
+  const activeChannels = (
+    raw.active_channels && raw.active_channels.length > 0
+      ? raw.active_channels
+      : Object.keys(channelsOut)
+  ) as MmmChannelKey[];
 
   return {
     brand_id: brandId,
@@ -1112,6 +1149,11 @@ export function adaptMmmResponse(raw: RawMmmResponse): MmmResponse {
       raw.requested_scope?.country_iso || raw.artifact_scope?.country_iso
     ),
     panel_type: panelType,
+    has_conversions_panel:
+      raw.has_conversions_panel ?? !Boolean(raw.is_proxy_outcome),
+    dataset_mode: raw.dataset_mode,
+    champion_tier: championTier,
+    active_channels: activeChannels,
     artifact_scope: raw.artifact_scope,
     is_spend_modeled: raw.is_spend_modeled,
     roas_claim_blocked: Boolean(raw.roas_claim_blocked || raw.is_proxy_outcome),
@@ -1407,7 +1449,7 @@ export async function postOverride(payload: OverridePayload): Promise<OverrideRe
 export async function getPortalMmm(params: {
   brand_id: BrandId;
   country: string;
-  panel_type: MmmPanelType;
+  panel_type: MmmPanelRequestType;
 }): Promise<MmmResponse> {
   const qs = new URLSearchParams({
     brand_id: toBackendBrand(params.brand_id),
@@ -1464,13 +1506,21 @@ export async function getPortalVelocity(params: {
 
 export function buildCopilotSuggestedPrompts(
   myBrandId: BrandId,
-  country: CountryName = 'Germany'
+  country: CountryName = 'Germany',
+  activeChannels?: string[]
 ): string[] {
   const name = BRAND_CATALOG[myBrandId].name;
+  const hasDisplay =
+    !activeChannels ||
+    activeChannels.length === 0 ||
+    activeChannels.includes('own_spend_display_usd');
+  const mmmPrompt = hasDisplay
+    ? `If we hold ${country} weekly budget flat for ${name}, how much conversion lift comes from shifting 50% of Display spend evenly into YouTube & TikTok?`
+    : `If we hold ${country} weekly budget flat for ${name}, how much directional lift comes from shifting 50% of Meta spend evenly into YouTube & TikTok?`;
   return [
     `Compare ${name} share of spend vs. share of voice against top ${country} rivals, and surface uncontested themes.`,
     `Audit ${name}'s highest-wearout ${country} ads and recommend immediate opening hook fixes.`,
-    `If we hold ${country} weekly budget flat for ${name}, how much conversion lift comes from shifting 50% of Display spend evenly into YouTube & TikTok?`,
+    mmmPrompt,
     `Summarize EU-Wide YouTube organic breakouts for ${name} sub-brands and key competitors alongside ${country} themes.`,
   ];
 }

@@ -1,0 +1,117 @@
+{
+  "brand_id": "Porsche",
+  "country_iso": "GB",
+  "outcome_metric_name": "google_trends_index",
+  "outcome_source": "google_trends_proxy",
+  "is_proxy_outcome": true,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": true,
+  "roi_label": "proxy_index_only",
+  "disclaimer": "Outcome is `google_trends_index` (search interest proxy). Financial ROAS claims are blocked; report directional elasticity and relative index lift only.",
+  "interpolation_fallback_used": false,
+  "champion_tier": "tier3_bayesian_pymc_nutpie",
+  "channels": {
+    "own_spend_meta_usd": {
+      "baseline_weekly_spend_usd": 12687.13,
+      "beta": 51.5472,
+      "ec50_usd": 31838.74,
+      "slope": 1.2942,
+      "adstock_lambda": 0.2082,
+      "total_spend_usd": 1979191.75,
+      "total_contribution": 2059.04,
+      "roas_mean": 1.0403,
+      "roas_sd": 0.5964,
+      "roas_hdi_90": [
+        0.3289,
+        1.737
+      ]
+    },
+    "own_spend_youtube_usd": {
+      "baseline_weekly_spend_usd": 14139.55,
+      "beta": 51.2246,
+      "ec50_usd": 18149.76,
+      "slope": 1.2589,
+      "adstock_lambda": 0.4782,
+      "total_spend_usd": 2205770.1,
+      "total_contribution": 3504.29,
+      "roas_mean": 1.5887,
+      "roas_sd": 0.5978,
+      "roas_hdi_90": [
+        0.7017,
+        2.4182
+      ]
+    },
+    "own_spend_tiktok_usd": {
+      "baseline_weekly_spend_usd": 7067.49,
+      "beta": 37.2593,
+      "ec50_usd": 9413.52,
+      "slope": 1.1841,
+      "adstock_lambda": 0.4091,
+      "total_spend_usd": 1102528.51,
+      "total_contribution": 2785.25,
+      "roas_mean": 2.5262,
+      "roas_sd": 1.5848,
+      "roas_hdi_90": [
+        0.5143,
+        4.723
+      ]
+    },
+    "own_spend_display_usd": {
+      "baseline_weekly_spend_usd": 8445.8,
+      "beta": 23.9797,
+      "ec50_usd": 11870.77,
+      "slope": 1.1713,
+      "adstock_lambda": 0.0732,
+      "total_spend_usd": 1317544.18,
+      "total_contribution": 1659.93,
+      "roas_mean": 1.2599,
+      "roas_sd": 0.6832,
+      "roas_hdi_90": [
+        0.3288,
+        2.2198
+      ]
+    }
+  },
+  "theme_attribution": [
+    {
+      "theme_label": "Porsche Bespoke Cabin Craftsmanship",
+      "total_spend_usd": 1090847.31,
+      "spend_share_pct": 16.52,
+      "incremental_per_1k_usd": 0.4922,
+      "estimated_contribution": 536.95,
+      "contribution_share_pct": 27.78
+    },
+    {
+      "theme_label": "Autonomous & ADAS Safety Tech",
+      "total_spend_usd": 1116062.13,
+      "spend_share_pct": 16.9,
+      "incremental_per_1k_usd": 0.44,
+      "estimated_contribution": 491.12,
+      "contribution_share_pct": 25.4
+    },
+    {
+      "theme_label": "0% APR Flexible Lease Offer",
+      "total_spend_usd": 1775874.08,
+      "spend_share_pct": 26.89,
+      "incremental_per_1k_usd": 0.2491,
+      "estimated_contribution": 442.4,
+      "contribution_share_pct": 22.88
+    },
+    {
+      "theme_label": "Porsche Motorsport & Track Heritage",
+      "total_spend_usd": 801377.54,
+      "spend_share_pct": 12.13,
+      "incremental_per_1k_usd": 0.3995,
+      "estimated_contribution": 320.12,
+      "contribution_share_pct": 16.56
+    },
+    {
+      "theme_label": "EV Range & Charging Infrastructure",
+      "total_spend_usd": 1820873.49,
+      "spend_share_pct": 27.57,
+      "incremental_per_1k_usd": 0.0783,
+      "estimated_contribution": 142.57,
+      "contribution_share_pct": 7.38
+    }
+  ]
+}

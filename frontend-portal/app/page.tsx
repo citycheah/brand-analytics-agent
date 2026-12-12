@@ -169,7 +169,11 @@ export default function CopilotPage() {
 
   const brandName = BRAND_CATALOG[myBrandId].name;
   const bh = overview?.brand_highlight;
-  const suggestedPrompts = buildCopilotSuggestedPrompts(myBrandId, country);
+  const suggestedPrompts = buildCopilotSuggestedPrompts(
+    myBrandId,
+    country,
+    overview?.active_channels
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -354,6 +358,20 @@ export default function CopilotPage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {overview?.dataset_mode && (
+              <span
+                data-testid="overview-dataset-badge"
+                className={`inline-flex items-center rounded-md border px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                  overview.dataset_mode === "real_public"
+                    ? "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300"
+                    : "border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                }`}
+              >
+                {overview.dataset_mode === "real_public"
+                  ? "Real Public Data"
+                  : "Synthetic DGP"}
+              </span>
+            )}
             <span className="hidden sm:inline-block rounded-md border border-zinc-200 dark:border-zinc-800 px-2 py-1 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
               {sessionId}
             </span>
@@ -436,17 +454,21 @@ export default function CopilotPage() {
             Suggested prompts for {brandName}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {suggestedPrompts.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                disabled={isStreaming}
-                onClick={() => sendMessage(prompt)}
-                className="text-left rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-xs text-zinc-700 hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-zinc-100 transition-colors"
-              >
-                {prompt}
-              </button>
-            ))}
+            {overview !== null || overviewError ? (
+              suggestedPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={isStreaming}
+                  onClick={() => sendMessage(prompt)}
+                  className="text-left rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-xs text-zinc-700 hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-50 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-zinc-100 transition-colors"
+                >
+                  {prompt}
+                </button>
+              ))
+            ) : (
+              <div className="col-span-full h-16 rounded-lg bg-zinc-100/80 dark:bg-zinc-900/60 animate-pulse" />
+            )}
           </div>
         </div>
 

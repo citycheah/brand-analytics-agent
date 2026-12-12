@@ -1,0 +1,46 @@
+{
+  "brand_id": "Mercedes-Benz",
+  "country_iso": "FR",
+  "outcome_metric_name": "conversions",
+  "is_proxy_outcome": false,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": false,
+  "roi_label": "incremental_roas",
+  "excluded_interpolated_rows": 0,
+  "interpolation_fallback_used": false,
+  "active_spend_weeks": 156,
+  "convergence_passed": true,
+  "champion_tier": "tier3_bayesian_pymc_nutpie",
+  "ladder_comparison": [
+    {
+      "tier": "tier1_spend_proportional",
+      "rmse": 50.5763,
+      "mape_pct": 7.5054,
+      "r2": 0.4078,
+      "method": "proportional_spend_allocation"
+    },
+    {
+      "tier": "tier2_ridge_adstock_hill",
+      "rmse": 22.5617,
+      "mape_pct": 3.0406,
+      "r2": 0.8821,
+      "optimizer_success": true,
+      "alpha": 2.0
+    },
+    {
+      "tier": "tier3_bayesian_pymc_nutpie",
+      "rmse": 7.008,
+      "mape_pct": 0.9621,
+      "r2": 0.9886,
+      "sampler": "nutpie",
+      "chains": 2,
+      "draws": 400,
+      "tune": 400,
+      "max_rhat": 1.0209,
+      "min_ess": 218.6,
+      "divergences": 0,
+      "excluded_interpolated_rows": 0,
+      "convergence_passed": true
+    }
+  ]
+}

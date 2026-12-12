@@ -50,6 +50,7 @@ import {
   CHANNEL_COLORS,
   DATE_PRESET_MAP,
   type MmmChannelKey,
+  type MmmPanelRequestType,
   type MmmPanelType,
   type MmmResponse,
   type MmmScenarioId,
@@ -63,17 +64,14 @@ const CHANNEL_KEYS: MmmChannelKey[] = [
   "own_spend_display_usd",
 ];
 
-function buildInitialSpendMap(res: MmmResponse): Record<MmmChannelKey, number> {
-  return {
-    own_spend_meta_usd:
-      res.channels.own_spend_meta_usd?.baseline_spend_usd ?? 0,
-    own_spend_youtube_usd:
-      res.channels.own_spend_youtube_usd?.baseline_spend_usd ?? 0,
-    own_spend_tiktok_usd:
-      res.channels.own_spend_tiktok_usd?.baseline_spend_usd ?? 0,
-    own_spend_display_usd:
-      res.channels.own_spend_display_usd?.baseline_spend_usd ?? 0,
-  };
+function buildInitialSpendMap(
+  res: MmmResponse
+): Partial<Record<MmmChannelKey, number>> {
+  const out: Partial<Record<MmmChannelKey, number>> = {};
+  for (const k of Object.keys(res.channels) as MmmChannelKey[]) {
+    out[k] = res.channels[k]?.baseline_spend_usd ?? 0;
+  }
+  return out;
 }
 
 export default function MmmPage() {
@@ -117,12 +115,15 @@ function MmmContent() {
     usePortal();
   const searchParams = useSearchParams();
 
-  const [panelType, setPanelType] = useState<MmmPanelType>("conversions");
+  const [requestedPanel, setRequestedPanel] =
+    useState<MmmPanelRequestType>("auto");
   const [mmmData, setMmmData] = useState<MmmResponse | null>(null);
   const [themesData, setThemesData] = useState<PortalThemesResponse | null>(
     null
   );
-  const [sliderSpend, setSliderSpend] = useState<Record<MmmChannelKey, number>>({
+  const [sliderSpend, setSliderSpend] = useState<
+    Partial<Record<MmmChannelKey, number>>
+  >({
     own_spend_meta_usd: 20_000,
     own_spend_youtube_usd: 20_000,
     own_spend_tiktok_usd: 12_000,
@@ -171,7 +172,7 @@ function MmmContent() {
       getPortalMmm({
         brand_id: myBrandId,
         country,
-        panel_type: panelType,
+        panel_type: requestedPanel,
       }),
       getPortalThemes({
         country,
@@ -209,8 +210,15 @@ function MmmContent() {
     datePreset,
     activePeriod.startMonth,
     activePeriod.endMonth,
-    panelType,
+    requestedPanel,
   ]);
+
+  const activePanelType: MmmPanelType =
+    mmmData?.panel_type ??
+    (requestedPanel === "google_trends_proxy"
+      ? "google_trends_proxy"
+      : "conversions");
+  const hasConversionsPanel = mmmData?.has_conversions_panel ?? true;
 
   const activeChannelKeys = useMemo(
     () =>
@@ -241,7 +249,7 @@ function MmmContent() {
     async (
       optimize: boolean,
       explicitBudget?: number,
-      explicitSpend?: Record<MmmChannelKey, number>
+      explicitSpend?: Partial<Record<MmmChannelKey, number>>
     ) => {
       if (!mmmData) return;
       let targetBudget = explicitBudget;
@@ -269,7 +277,7 @@ function MmmContent() {
           total_budget_usd: targetBudget,
           proposed_spend_by_channel: spendPayload,
           optimize,
-          panel_type: panelType,
+          panel_type: activePanelType,
         });
         if (reqId !== latestRequestRef.current) return;
         setMmmData(res);
@@ -300,7 +308,7 @@ function MmmContent() {
       activeChannelKeys,
       myBrandId,
       country,
-      panelType,
+      activePanelType,
     ]
   );
 
@@ -367,7 +375,7 @@ function MmmContent() {
         total_budget_usd: mmmData.simulation.baseline_total_spend_usd,
         proposed_spend_by_channel: base,
         optimize: false,
-        panel_type: panelType,
+        panel_type: activePanelType,
       });
       if (reqId !== latestRequestRef.current) return;
       setMmmData(res);
@@ -445,6 +453,12 @@ function MmmContent() {
     );
   }, [mmmData]);
 
+  const topThemeAttribution = useMemo(
+    () => (mmmData?.theme_attribution ?? []).slice(0, 8),
+    [mmmData]
+  );
+  const themeChartHeight = Math.max(240, topThemeAttribution.length * 40);
+
   const gridStroke = theme === "dark" ? "#27272a" : "#e4e4e7";
   const tickFill = theme === "dark" ? "#a1a1aa" : "#52525b";
   const myBrandName = BRAND_CATALOG[myBrandId].name;
@@ -465,33 +479,51 @@ function MmmContent() {
         </div>
 
         {/* Conversions vs Google Trends Proxy Toggle */}
-        <div
-          role="group"
-          aria-label="Outcome Panel Type"
-          className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-1"
-        >
-          <button
-            type="button"
-            onClick={() => setPanelType("conversions")}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              panelType === "conversions"
-                ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
-                : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          {!hasConversionsPanel && (
+            <span className="inline-flex items-center rounded-md border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+              Proxy Only (No 1P Conversions)
+            </span>
+          )}
+          <div
+            role="group"
+            aria-label="Outcome Panel Type"
+            className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-1"
           >
-            Conversions Outcome
-          </button>
-          <button
-            type="button"
-            onClick={() => setPanelType("google_trends_proxy")}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              panelType === "google_trends_proxy"
-                ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
-                : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-            }`}
-          >
-            Google Trends Proxy
-          </button>
+            <button
+              type="button"
+              disabled={!hasConversionsPanel}
+              aria-disabled={!hasConversionsPanel}
+              title={
+                hasConversionsPanel
+                  ? undefined
+                  : "Conversions panel unavailable in real public dataset"
+              }
+              onClick={() => {
+                if (hasConversionsPanel) setRequestedPanel("conversions");
+              }}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                !hasConversionsPanel
+                  ? "text-zinc-400 dark:text-zinc-600 cursor-not-allowed opacity-60"
+                  : activePanelType === "conversions"
+                    ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              Conversions Outcome
+            </button>
+            <button
+              type="button"
+              onClick={() => setRequestedPanel("google_trends_proxy")}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                activePanelType === "google_trends_proxy"
+                  ? "bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950"
+                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              Google Trends Proxy
+            </button>
+          </div>
         </div>
       </div>
 
@@ -819,7 +851,13 @@ function MmmContent() {
                       type="range"
                       min={curve.min_spend_usd}
                       max={curve.max_spend_usd}
-                      step={500}
+                      step={
+                        curve.max_spend_usd <= 5_000
+                          ? 50
+                          : curve.max_spend_usd <= 20_000
+                            ? 100
+                            : 500
+                      }
                       value={Math.round(val)}
                       onChange={(e) => {
                         const nextVal = Number(e.target.value);
@@ -1097,7 +1135,11 @@ function MmmContent() {
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                 Share of attributed outcome vs. spend share by creative theme (
-                {myBrandName} · {country}).
+                {myBrandName} · {country}
+                {mmmData.theme_attribution.length > 8
+                  ? ` · Top 8 of ${mmmData.theme_attribution.length} themes`
+                  : ""}
+                ).
               </p>
             </div>
             <div className="flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
@@ -1118,11 +1160,11 @@ function MmmContent() {
             </div>
           </div>
 
-          <div className="h-[240px] w-full">
+          <div className="w-full" style={{ height: themeChartHeight }}>
             {chartsReady ? (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
-                  data={mmmData.theme_attribution}
+                  data={topThemeAttribution}
                   layout="vertical"
                   margin={{ top: 4, right: 24, left: 16, bottom: 0 }}
                 >
@@ -1141,8 +1183,13 @@ function MmmContent() {
                   <YAxis
                     type="category"
                     dataKey="theme_label"
-                    width={210}
-                    tick={{ fill: tickFill, fontSize: 12 }}
+                    width={230}
+                    interval={0}
+                    tick={{ fill: tickFill, fontSize: 11 }}
+                    tickFormatter={(v) => {
+                      const s = String(v ?? "");
+                      return s.length > 30 ? `${s.slice(0, 28)}…` : s;
+                    }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -1154,6 +1201,7 @@ function MmmContent() {
                       borderRadius: "8px",
                       fontSize: "12px",
                     }}
+                    labelFormatter={(label) => String(label ?? "")}
                     formatter={(val: unknown, name: unknown) => [
                       `${Number(val).toFixed(1)}%`,
                       String(name),

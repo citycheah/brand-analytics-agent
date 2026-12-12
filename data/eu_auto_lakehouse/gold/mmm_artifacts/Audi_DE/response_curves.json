@@ -8,66 +8,67 @@
   "roas_claim_blocked": false,
   "roi_label": "incremental_roas",
   "disclaimer": "Incremental channel ROAS calibrated against 1st-party/DGP conversion outcomes.",
+  "interpolation_fallback_used": false,
   "champion_tier": "tier3_bayesian_pymc_nutpie",
   "channels": {
     "own_spend_meta_usd": {
       "baseline_weekly_spend_usd": 18155.35,
-      "beta": 410.0365,
-      "ec50_usd": 17313.64,
-      "slope": 0.9945,
-      "adstock_lambda": 0.3732,
+      "beta": 370.8687,
+      "ec50_usd": 18256.78,
+      "slope": 1.1048,
+      "adstock_lambda": 0.3779,
       "total_spend_usd": 2832234.31,
-      "total_contribution": 33608.1,
-      "roas_mean": 11.8663,
-      "roas_sd": 4.7041,
+      "total_contribution": 29923.88,
+      "roas_mean": 10.5655,
+      "roas_sd": 5.2489,
       "roas_hdi_90": [
-        4.8512,
-        19.7366
+        4.9115,
+        18.2684
       ]
     },
     "own_spend_youtube_usd": {
       "baseline_weekly_spend_usd": 22997.34,
-      "beta": 402.7552,
-      "ec50_usd": 53727.73,
-      "slope": 1.4683,
-      "adstock_lambda": 0.5655,
+      "beta": 398.0328,
+      "ec50_usd": 52155.13,
+      "slope": 1.4434,
+      "adstock_lambda": 0.5672,
       "total_spend_usd": 3587584.54,
-      "total_contribution": 15076.53,
-      "roas_mean": 4.2024,
-      "roas_sd": 0.8823,
+      "total_contribution": 15307.33,
+      "roas_mean": 4.2668,
+      "roas_sd": 0.8532,
       "roas_hdi_90": [
-        3.1919,
-        5.794
+        2.9132,
+        5.48
       ]
     },
     "own_spend_tiktok_usd": {
       "baseline_weekly_spend_usd": 10066.12,
-      "beta": 214.4196,
-      "ec50_usd": 15948.32,
-      "slope": 1.2526,
-      "adstock_lambda": 0.2214,
+      "beta": 225.5989,
+      "ec50_usd": 15847.25,
+      "slope": 1.1956,
+      "adstock_lambda": 0.2215,
       "total_spend_usd": 1570314.16,
-      "total_contribution": 12832.26,
-      "roas_mean": 8.1718,
-      "roas_sd": 3.2885,
+      "total_contribution": 13902.22,
+      "roas_mean": 8.8531,
+      "roas_sd": 4.8425,
       "roas_hdi_90": [
-        3.7678,
-        12.8678
+        3.3871,
+        14.4836
       ]
     },
     "own_spend_display_usd": {
       "baseline_weekly_spend_usd": 11821.1,
-      "beta": 197.2336,
-      "ec50_usd": 14428.46,
-      "slope": 1.1962,
-      "adstock_lambda": 0.112,
+      "beta": 129.665,
+      "ec50_usd": 17492.03,
+      "slope": 1.1935,
+      "adstock_lambda": 0.0999,
       "total_spend_usd": 1844091.53,
-      "total_contribution": 20173.03,
-      "roas_mean": 10.9393,
-      "roas_sd": 17.353,
+      "total_contribution": 8389.37,
+      "roas_mean": 4.5493,
+      "roas_sd": 2.347,
       "roas_hdi_90": [
-        1.4121,
-        43.9254
+        1.6029,
+        7.7715
       ]
     }
   },

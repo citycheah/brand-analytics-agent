@@ -1,0 +1,113 @@
+{
+  "brand_id": "Mercedes-Benz",
+  "country_iso": "GB",
+  "outcome_metric_name": "google_trends_index",
+  "outcome_source": "google_trends_proxy",
+  "is_proxy_outcome": true,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": true,
+  "roi_label": "proxy_index_only",
+  "disclaimer": "Outcome is `google_trends_index` (search interest proxy). Financial ROAS claims are blocked; report directional elasticity and relative index lift only.",
+  "interpolation_fallback_used": false,
+  "champion_tier": "tier2_ridge_adstock_hill",
+  "channels": {
+    "own_spend_meta_usd": {
+      "baseline_weekly_spend_usd": 19620.12,
+      "beta": 5.458,
+      "ec50_usd": 18651.31,
+      "slope": 1.3,
+      "adstock_lambda": 0.02,
+      "total_spend_usd": 3060739.25,
+      "total_contribution": 425.16,
+      "roas_mean": 0.1389,
+      "roas_hdi_90": [
+        0.1181,
+        0.1597
+      ]
+    },
+    "own_spend_youtube_usd": {
+      "baseline_weekly_spend_usd": 21766.74,
+      "beta": 6.3561,
+      "ec50_usd": 21444.06,
+      "slope": 1.3,
+      "adstock_lambda": 0.2534,
+      "total_spend_usd": 3395611.85,
+      "total_contribution": 487.21,
+      "roas_mean": 0.1435,
+      "roas_hdi_90": [
+        0.122,
+        0.165
+      ]
+    },
+    "own_spend_tiktok_usd": {
+      "baseline_weekly_spend_usd": 10582.57,
+      "beta": 2.562,
+      "ec50_usd": 10812.19,
+      "slope": 1.3,
+      "adstock_lambda": 0.02,
+      "total_spend_usd": 1650880.18,
+      "total_contribution": 191.16,
+      "roas_mean": 0.1158,
+      "roas_hdi_90": [
+        0.0984,
+        0.1332
+      ]
+    },
+    "own_spend_display_usd": {
+      "baseline_weekly_spend_usd": 12975.85,
+      "beta": 0.0,
+      "ec50_usd": 11531.29,
+      "slope": 1.3,
+      "adstock_lambda": 0.02,
+      "total_spend_usd": 2024232.62,
+      "total_contribution": 0.0,
+      "roas_mean": 0.0,
+      "roas_hdi_90": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "theme_attribution": [
+    {
+      "theme_label": "Mercedes-Benz Motorsport & Track Heritage",
+      "total_spend_usd": 2170692.8,
+      "spend_share_pct": 21.43,
+      "incremental_per_1k_usd": 0.238,
+      "estimated_contribution": 516.52,
+      "contribution_share_pct": 37.9
+    },
+    {
+      "theme_label": "Mercedes-Benz Bespoke Cabin Craftsmanship",
+      "total_spend_usd": 1701693.25,
+      "spend_share_pct": 16.8,
+      "incremental_per_1k_usd": 0.1937,
+      "estimated_contribution": 329.66,
+      "contribution_share_pct": 24.19
+    },
+    {
+      "theme_label": "0% APR Flexible Lease Offer",
+      "total_spend_usd": 2225493.16,
+      "spend_share_pct": 21.97,
+      "incremental_per_1k_usd": 0.1474,
+      "estimated_contribution": 328.07,
+      "contribution_share_pct": 24.07
+    },
+    {
+      "theme_label": "Autonomous & ADAS Safety Tech",
+      "total_spend_usd": 1690429.56,
+      "spend_share_pct": 16.68,
+      "incremental_per_1k_usd": 0.0963,
+      "estimated_contribution": 162.76,
+      "contribution_share_pct": 11.94
+    },
+    {
+      "theme_label": "EV Range & Charging Infrastructure",
+      "total_spend_usd": 2343155.13,
+      "spend_share_pct": 23.13,
+      "incremental_per_1k_usd": 0.011,
+      "estimated_contribution": 25.76,
+      "contribution_share_pct": 1.89
+    }
+  ]
+}

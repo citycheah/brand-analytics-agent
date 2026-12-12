@@ -575,3 +575,77 @@ test('pairFatigueWithYoutubeSignal, projectMarketShareFromMmm, and resolveMmmSce
   assert.equal(amp.proposedSpendByChannel?.own_spend_tiktok_usd, 12_000);
   assert.equal(amp.targetBudgetUsd, 66_000);
 });
+
+test('resolveMmmScenario scales rounding step for small-budget 3-channel scopes', () => {
+  const smallChannels = {
+    own_spend_meta_usd: {
+      channel_key: 'own_spend_meta_usd' as const,
+      channel_label: 'Meta Paid Social',
+      alpha: 1.3,
+      half_saturation_k: 600,
+      max_contribution: 120,
+      baseline_spend_usd: 600,
+      min_spend_usd: 0,
+      max_spend_usd: 1500,
+      curve_points: [],
+    },
+    own_spend_youtube_usd: {
+      channel_key: 'own_spend_youtube_usd' as const,
+      channel_label: 'YouTube Video',
+      alpha: 1.4,
+      half_saturation_k: 500,
+      max_contribution: 140,
+      baseline_spend_usd: 400,
+      min_spend_usd: 0,
+      max_spend_usd: 1200,
+      curve_points: [],
+    },
+    own_spend_tiktok_usd: {
+      channel_key: 'own_spend_tiktok_usd' as const,
+      channel_label: 'TikTok Short-Form',
+      alpha: 1.2,
+      half_saturation_k: 400,
+      max_contribution: 90,
+      baseline_spend_usd: 200,
+      min_spend_usd: 0,
+      max_spend_usd: 800,
+      curve_points: [],
+    },
+  };
+  const smallSim = computeMmmSimulation(
+    smallChannels,
+    { own_spend_meta_usd: 600, own_spend_youtube_usd: 400, own_spend_tiktok_usd: 200 },
+    'conversions'
+  );
+  smallSim.channels[0].saturation_pct = 78;
+  smallSim.channels[0].marginal_response_per_usd = 1.2;
+  smallSim.channels[1].saturation_pct = 42;
+  smallSim.channels[1].marginal_response_per_usd = 4.8;
+  smallSim.channels[2].saturation_pct = 35;
+  smallSim.channels[2].marginal_response_per_usd = 2.0;
+
+  const smallMock: MmmResponse = {
+    brand_id: 'bmw',
+    brand_name: 'BMW',
+    country: 'Germany',
+    panel_type: 'conversions',
+    roas_claim_blocked: false,
+    roi_label: 'incremental_roas',
+    disclaimer: '',
+    champion_tier: 'tier3_bayesian_pymc_nutpie',
+    active_channels: ['own_spend_meta_usd', 'own_spend_youtube_usd', 'own_spend_tiktok_usd'],
+    channels: smallChannels as unknown as MmmResponse['channels'],
+    theme_attribution: [],
+    ladder_comparison: [],
+    simulation: smallSim,
+  };
+
+  const realloc = resolveMmmScenario('reallocate_fatigue', smallMock, [], 'bmw');
+  assert.equal(realloc.targetBudgetUsd, 1200);
+  assert.ok((realloc.proposedSpendByChannel?.own_spend_meta_usd ?? 600) < 600);
+  assert.ok((realloc.proposedSpendByChannel?.own_spend_youtube_usd ?? 400) > 400);
+
+  const amp = resolveMmmScenario('amplify_youtube', smallMock, [], 'bmw');
+  assert.ok((amp.proposedSpendByChannel?.own_spend_youtube_usd ?? 400) > 400);
+  assert.ok((amp.proposedSpendByChannel?.own_spend_tiktok_usd ?? 200) > 200);
+});

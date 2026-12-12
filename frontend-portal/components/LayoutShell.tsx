@@ -245,26 +245,26 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Sticky Top Utility Bar */}
         <header className="sticky top-0 z-30 h-14 bg-white/95 dark:bg-zinc-950/95 backdrop-blur border-b border-zinc-200 dark:border-zinc-800 px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-3 min-w-0 overflow-hidden">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-1.5 -ml-1 text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-md"
+              className="lg:hidden p-1.5 -ml-1 text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 rounded-md shrink-0"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden sm:inline text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+            <div className="flex items-center gap-2 text-sm min-w-0 overflow-hidden">
+              <span className="hidden xl:inline text-zinc-500 dark:text-zinc-400 whitespace-nowrap shrink-0">
                 Creative Intel Suite
               </span>
               <span
-                className="hidden sm:inline text-zinc-300 dark:text-zinc-700"
+                className="hidden xl:inline text-zinc-300 dark:text-zinc-700 shrink-0"
                 aria-hidden="true"
               >
                 /
               </span>
-              <h1 className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+              <h1 className="font-semibold text-zinc-900 dark:text-zinc-100 truncate min-w-0">
                 {activeTitle}
               </h1>
             </div>

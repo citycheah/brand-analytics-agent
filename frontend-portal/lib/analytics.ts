@@ -464,13 +464,14 @@ export function resolveMmmScenario(
   myBrandId: BrandId
 ): MmmScenarioResolution {
   const channelKeys = Object.keys(mmmData.channels) as MmmChannelKey[];
-  const round500 = (val: number) => Math.round(val / 500) * 500;
   const baselineTotal =
     mmmData.simulation.baseline_total_spend_usd ||
     channelKeys.reduce(
       (acc, k) => acc + (mmmData.channels[k]?.baseline_spend_usd ?? 0),
       0
     );
+  const step = baselineTotal >= 5000 ? 500 : baselineTotal >= 1000 ? 50 : 10;
+  const roundStep = (val: number) => Math.round(val / step) * step;
 
   if (scenarioId === 'close_sov_gap') {
     const sorted = [...sosSovBrands].sort((a, b) => b.spend_usd - a.spend_usd);
@@ -492,7 +493,7 @@ export function resolveMmmScenario(
           : leader.spend_usd / Math.max(myBrand.spend_usd, 1);
     const targetBudgetUsd = Math.min(
       maxTotal || baselineTotal * 2.5,
-      Math.max(Math.max(500, minTotal), round500(baselineTotal * ratio))
+      Math.max(Math.max(step, minTotal), roundStep(baselineTotal * ratio))
     );
     return {
       label: 'Close Leader Gap',
@@ -530,11 +531,11 @@ export function resolveMmmScenario(
         0,
         Math.min(mostSaturated.baseline_spend_usd * 0.25, maxPull, maxPush)
       );
-      let shiftAmt = round500(rawShift);
+      let shiftAmt = roundStep(rawShift);
       if (shiftAmt > rawShift) {
-        shiftAmt = Math.floor(rawShift / 500) * 500;
+        shiftAmt = Math.floor(rawShift / step) * step;
       }
-      if (shiftAmt >= 500) {
+      if (shiftAmt >= step) {
         baseMap[mostSaturated.channel_key] = Math.round(
           mostSaturated.baseline_spend_usd - shiftAmt
         );
@@ -559,7 +560,7 @@ export function resolveMmmScenario(
     if (k === 'own_spend_youtube_usd' || k === 'own_spend_tiktok_usd') {
       baseMap[k] = Math.min(
         curve.max_spend_usd,
-        round500(curve.baseline_spend_usd * 1.2)
+        roundStep(curve.baseline_spend_usd * 1.2)
       );
     }
   }
@@ -706,25 +707,30 @@ export function evaluateHillSaturationPct(
  * Greedy marginal-utility optimizer over bounded channel spend constraints
  * preserving the target total budget while maximizing total Hill contribution.
  */
-export function optimizeBudgetAllocation(
-  channels: Record<MmmChannelKey, MmmChannelCurve>,
+export function optimizeBudgetAllocation<
+  K extends MmmChannelKey = MmmChannelKey,
+>(
+  channels: Record<K, MmmChannelCurve>,
   totalBudgetUsd: number
-): Record<MmmChannelKey, number> {
-  const keys = Object.keys(channels) as MmmChannelKey[];
-  const allocation: Record<MmmChannelKey, number> = {
-    own_spend_meta_usd: channels.own_spend_meta_usd.min_spend_usd,
-    own_spend_youtube_usd: channels.own_spend_youtube_usd.min_spend_usd,
-    own_spend_tiktok_usd: channels.own_spend_tiktok_usd.min_spend_usd,
-    own_spend_display_usd: channels.own_spend_display_usd.min_spend_usd,
-  };
+): Record<K, number> {
+  const keys = Object.keys(channels) as K[];
+  const allocation = {} as Record<K, number>;
+  for (const k of keys) {
+    allocation[k] = channels[k].min_spend_usd;
+  }
+  if (keys.length === 0) return allocation;
 
   let allocated = keys.reduce((acc, k) => acc + allocation[k], 0);
-  const step = 10_000;
+  const step = Math.min(
+    10_000,
+    Math.max(100, Math.round(totalBudgetUsd / 40 / 100) * 100)
+  );
 
   if (totalBudgetUsd <= allocated) {
     const ratio = totalBudgetUsd / Math.max(allocated, 1);
+    const roundUnit = step >= 1_000 ? 1_000 : 100;
     for (const k of keys) {
-      allocation[k] = Math.round((allocation[k] * ratio) / 1_000) * 1_000;
+      allocation[k] = Math.round((allocation[k] * ratio) / roundUnit) * roundUnit;
     }
     return allocation;
   }
@@ -732,7 +738,7 @@ export function optimizeBudgetAllocation(
   let guard = 0;
   while (allocated + step <= totalBudgetUsd && guard < 2000) {
     guard += 1;
-    let bestKey: MmmChannelKey | null = null;
+    let bestKey: K | null = null;
     let bestMarginal = -1;
 
     for (const k of keys) {
@@ -757,7 +763,7 @@ export function optimizeBudgetAllocation(
 
   const remainder = Math.round(totalBudgetUsd - allocated);
   if (remainder > 0) {
-    let bestKey: MmmChannelKey = keys[0];
+    let bestKey: K = keys[0];
     let bestMarginal = -1;
     for (const k of keys) {
       const ch = channels[k];
@@ -782,9 +788,9 @@ export function optimizeBudgetAllocation(
 /**
  * Computes full MMM simulation channel rows and aggregate outcome lift.
  */
-export function computeMmmSimulation(
-  channels: Record<MmmChannelKey, MmmChannelCurve>,
-  proposedSpend: Record<MmmChannelKey, number>,
+export function computeMmmSimulation<K extends MmmChannelKey = MmmChannelKey>(
+  channels: Record<K, MmmChannelCurve>,
+  proposedSpend: Partial<Record<K, number>>,
   panelType: MmmPanelType
 ): {
   baseline_total_spend_usd: number;
@@ -794,7 +800,7 @@ export function computeMmmSimulation(
   expected_outcome_lift_pct: number;
   channels: MmmSimulationChannelRow[];
 } {
-  const keys = Object.keys(channels) as MmmChannelKey[];
+  const keys = Object.keys(channels) as K[];
   const conversionValueUsd = panelType === 'conversions' ? 420 : 1;
 
   let baselineTotalSpend = 0;

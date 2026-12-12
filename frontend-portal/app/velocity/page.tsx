@@ -203,22 +203,45 @@ export default function VelocityPage() {
         </div>
 
         <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 p-4">
-          <div className="text-xs text-zinc-500 dark:text-zinc-400">
-            Bayesian MMM Calibration
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+            <span>Bayesian MMM Calibration</span>
+            {mmmGov?.dataset_mode && (
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  mmmGov.dataset_mode === "real_public"
+                    ? "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                    : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+                }`}
+              >
+                {mmmGov.dataset_mode === "real_public"
+                  ? "Real Public Proxy"
+                  : "Synthetic DGP"}
+              </span>
+            )}
           </div>
           <div className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
             {mmmGov
               ? `${mmmGov.native_scope_count} / ${mmmGov.total_target_scopes} Native Scopes`
-              : "4 DE Scopes"}
+              : "12 / 12 Native Scopes"}
           </div>
-          <div className="mt-1 text-xs font-mono tabular-nums text-amber-700 dark:text-amber-400">
+          <div
+            className={`mt-1 text-xs font-mono tabular-nums ${
+              mmmGov?.fallback_scope_count === 0 && mmmGov?.all_converged
+                ? "text-emerald-700 dark:text-emerald-400"
+                : "text-amber-700 dark:text-amber-400"
+            }`}
+          >
             {mmmGov
-              ? `${mmmGov.native_scope_count} DE PyMC · ${mmmGov.fallback_scope_count} GB/FR scaled · ${
+              ? `${mmmGov.all_converged ? "All converged" : "Fallback/tuning active"} · ${
+                  mmmGov.fallback_scope_count === 0
+                    ? "0 scaled"
+                    : `${mmmGov.fallback_scope_count} scaled`
+                } · ${
                   mmmGov.proxy_guardrail_armed
                     ? "Proxy ROAS guard armed"
                     : "Guardrail pending"
                 }`
-              : "DE curves active"}
+              : "Native curves active"}
           </div>
         </div>
 
@@ -274,17 +297,19 @@ export default function VelocityPage() {
           </p>
           <p>
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-              2. Step 4 Bayesian MMM Scope &amp; Seed-Chain Note:{" "}
+              2. Step 4 Bayesian MMM Scope &amp; Convergence Status:{" "}
             </span>
-            Germany (`DE`) Tier-3 PyMC nutpie curves achieve in-sample{" "}
-            <span className="font-mono">R² 0.984–0.991</span> (cross-checked
-            against converged Tier-2 Ridge{" "}
-            <span className="font-mono">R² 0.87–0.91</span>), while seeded demo
-            chains (<span className="font-mono">2×100</span> draws) show{" "}
-            <span className="font-mono">R-hat &gt; 1.05</span>. United Kingdom
-            (`GB`) and France (`FR`) currently scale brand-matched `DE`
-            elasticity curves until native `GB`/`FR` MCMC artifacts land in
-            v0.2.0.
+            {mmmGov
+              ? `${mmmGov.native_scope_count}/${mmmGov.total_target_scopes} OEM × market scopes carry native MMM artifacts (${
+                  mmmGov.dataset_mode === "real_public"
+                    ? "Real Public 3-Channel Google Trends Proxy"
+                    : "Synthetic DGP 4-Channel + Proxy"
+                }). ${
+                  mmmGov.all_converged
+                    ? "All native Tier-3 PyMC nutpie chains converged (R-hat < 1.05)."
+                    : "Unconverged or sparse scopes automatically select the Tier-2 Ridge Adstock + Hill fallback."
+                }`
+              : "Native Bayesian PyMC nutpie and Tier-2 Ridge MMM artifacts are evaluated dynamically across all OEM × market scopes."}
           </p>
           <p>
             <span className="font-semibold text-zinc-900 dark:text-zinc-100">
@@ -368,7 +393,9 @@ export default function VelocityPage() {
                         Native: {row.native_markets.join(", ") || "—"}
                       </span>
                       <div className="text-zinc-500 dark:text-zinc-400">
-                        Scaled DE: {row.fallback_markets.join(", ") || "—"}
+                        {row.fallback_markets.length === 0
+                          ? `Champion: ${row.champion_tier}`
+                          : `Scaled DE: ${row.fallback_markets.join(", ")}`}
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-900 dark:text-zinc-100 whitespace-nowrap border-b border-zinc-100 dark:border-zinc-800/80">

@@ -1,0 +1,117 @@
+{
+  "brand_id": "Audi",
+  "country_iso": "GB",
+  "outcome_metric_name": "google_trends_index",
+  "outcome_source": "google_trends_proxy",
+  "is_proxy_outcome": true,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": true,
+  "roi_label": "proxy_index_only",
+  "disclaimer": "Outcome is `google_trends_index` (search interest proxy). Financial ROAS claims are blocked; report directional elasticity and relative index lift only.",
+  "interpolation_fallback_used": false,
+  "champion_tier": "tier3_bayesian_pymc_nutpie",
+  "channels": {
+    "own_spend_meta_usd": {
+      "baseline_weekly_spend_usd": 18135.81,
+      "beta": 41.8635,
+      "ec50_usd": 15801.27,
+      "slope": 1.1451,
+      "adstock_lambda": 0.2214,
+      "total_spend_usd": 2829186.68,
+      "total_contribution": 3744.07,
+      "roas_mean": 1.3234,
+      "roas_sd": 0.6765,
+      "roas_hdi_90": [
+        0.4958,
+        2.1926
+      ]
+    },
+    "own_spend_youtube_usd": {
+      "baseline_weekly_spend_usd": 22580.16,
+      "beta": 54.1196,
+      "ec50_usd": 24427.66,
+      "slope": 1.1694,
+      "adstock_lambda": 0.5618,
+      "total_spend_usd": 3522505.55,
+      "total_contribution": 4276.75,
+      "roas_mean": 1.2141,
+      "roas_sd": 0.5445,
+      "roas_hdi_90": [
+        0.4598,
+        2.0214
+      ]
+    },
+    "own_spend_tiktok_usd": {
+      "baseline_weekly_spend_usd": 9987.1,
+      "beta": 30.6524,
+      "ec50_usd": 8819.57,
+      "slope": 1.1736,
+      "adstock_lambda": 0.151,
+      "total_spend_usd": 1557986.93,
+      "total_contribution": 2761.51,
+      "roas_mean": 1.7725,
+      "roas_sd": 0.8934,
+      "roas_hdi_90": [
+        0.5515,
+        3.0933
+      ]
+    },
+    "own_spend_display_usd": {
+      "baseline_weekly_spend_usd": 11864.06,
+      "beta": 22.0192,
+      "ec50_usd": 11910.96,
+      "slope": 1.1983,
+      "adstock_lambda": 0.0823,
+      "total_spend_usd": 1850792.76,
+      "total_contribution": 1914.54,
+      "roas_mean": 1.0344,
+      "roas_sd": 0.6509,
+      "roas_hdi_90": [
+        0.2827,
+        1.9079
+      ]
+    }
+  },
+  "theme_attribution": [
+    {
+      "theme_label": "EV Range & Charging Infrastructure",
+      "total_spend_usd": 2502838.2,
+      "spend_share_pct": 25.64,
+      "incremental_per_1k_usd": 0.215,
+      "estimated_contribution": 538.14,
+      "contribution_share_pct": 31.08
+    },
+    {
+      "theme_label": "Autonomous & ADAS Safety Tech",
+      "total_spend_usd": 2012565.75,
+      "spend_share_pct": 20.62,
+      "incremental_per_1k_usd": 0.1811,
+      "estimated_contribution": 364.52,
+      "contribution_share_pct": 21.05
+    },
+    {
+      "theme_label": "Audi Bespoke Cabin Craftsmanship",
+      "total_spend_usd": 1128131.03,
+      "spend_share_pct": 11.56,
+      "incremental_per_1k_usd": 0.2649,
+      "estimated_contribution": 298.87,
+      "contribution_share_pct": 17.26
+    },
+    {
+      "theme_label": "0% APR Flexible Lease Offer",
+      "total_spend_usd": 2635438.28,
+      "spend_share_pct": 27.0,
+      "incremental_per_1k_usd": 0.1081,
+      "estimated_contribution": 284.98,
+      "contribution_share_pct": 16.46
+    },
+    {
+      "theme_label": "Audi Motorsport & Track Heritage",
+      "total_spend_usd": 1481498.66,
+      "spend_share_pct": 15.18,
+      "incremental_per_1k_usd": 0.1653,
+      "estimated_contribution": 244.95,
+      "contribution_share_pct": 14.15
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "brand_id": "Audi",
+  "country_iso": "FR",
+  "outcome_metric_name": "google_trends_index",
+  "is_proxy_outcome": true,
+  "is_spend_modeled": false,
+  "roas_claim_blocked": true,
+  "roi_label": "proxy_index_only",
+  "excluded_interpolated_rows": 0,
+  "interpolation_fallback_used": false,
+  "active_spend_weeks": 156,
+  "convergence_passed": true,
+  "champion_tier": "tier3_bayesian_pymc_nutpie",
+  "ladder_comparison": [
+    {
+      "tier": "tier1_spend_proportional",
+      "rmse": 8.058,
+      "mape_pct": 9.3197,
+      "r2": 0.416,
+      "method": "proportional_spend_allocation"
+    },
+    {
+      "tier": "tier2_ridge_adstock_hill",
+      "rmse": 3.7327,
+      "mape_pct": 3.7804,
+      "r2": 0.8747,
+      "optimizer_success": true,
+      "alpha": 2.0
+    },
+    {
+      "tier": "tier3_bayesian_pymc_nutpie",
+      "rmse": 2.3668,
+      "mape_pct": 2.5292,
+      "r2": 0.9496,
+      "sampler": "nutpie",
+      "chains": 2,
+      "draws": 400,
+      "tune": 400,
+      "max_rhat": 1.0172,
+      "min_ess": 134.5,
+      "divergences": 2,
+      "excluded_interpolated_rows": 0,
+      "convergence_passed": true
+    }
+  ]
+}

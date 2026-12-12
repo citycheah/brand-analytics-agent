@@ -371,3 +371,68 @@ async def test_portal_themes_date_window_comention_and_creatives_country_left_jo
         unverified = [it for it in items if not it.get("belongs_to_brand")]
         assert len(unverified) >= 1
         assert unverified[0]["spend_usd"] is None
+
+
+def test_12_of_12_native_mmm_auto_panel_tier2_fallback_and_3channel_capabilities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from brand_analytics_app.tools.federated_intel import (
+        get_portal_overview,
+        get_portal_system_health,
+    )
+
+    assert WORKSPACE_LAKEHOUSE.exists()
+    lakehouse = _copy_fixture_lakehouse(tmp_path)
+    monkeypatch.setenv("INTEL_LAKEHOUSE_DIR", str(lakehouse))
+    if WORKSPACE_VELOCITY.exists():
+        monkeypatch.setenv("VELOCITY_GOLD_DIR", str(WORKSPACE_VELOCITY))
+
+    # 1. Bundled DGP has 12/12 native converged scopes & synthetic_dgp capability flags
+    health = get_portal_system_health(top_k=5)
+    mmm_gov = health["suite_health"]["mmm_governance"]
+    assert mmm_gov["native_scope_count"] == 12
+    assert mmm_gov["fallback_scope_count"] == 0
+    assert mmm_gov["all_converged"] is True
+    assert mmm_gov["dataset_mode"] == "synthetic_dgp"
+
+    auto_dgp = run_mmm_what_if_simulation(brand_id="BMW", country="France", panel_type="auto")
+    assert auto_dgp["panel_type"] == "conversions"
+    assert auto_dgp["has_conversions_panel"] is True
+    assert auto_dgp["dataset_mode"] == "synthetic_dgp"
+    assert auto_dgp["artifact_scope"]["used_fallback_scope"] is False
+
+    # 2. Proxy-only 3-channel Tier-2 fallback lakehouse propagates dynamic champion_tier & capabilities
+    bmw_de = lakehouse / "gold" / "mmm_artifacts" / "BMW_DE"
+    rc = json.loads((bmw_de / "response_curves.json").read_text(encoding="utf-8"))
+    rc["outcome_metric_name"] = "google_trends_index"
+    rc["is_proxy_outcome"] = True
+    rc["is_spend_modeled"] = True
+    rc["roas_claim_blocked"] = True
+    rc["roi_label"] = "proxy_index_only"
+    rc["champion_tier"] = "tier2_ridge_adstock_hill"
+    rc["channels"].pop("own_spend_display_usd", None)
+    (bmw_de / "response_curves.json").write_text(json.dumps(rc), encoding="utf-8")
+    (bmw_de / "response_curves_proxy.json").write_text(json.dumps(rc), encoding="utf-8")
+
+    diag = json.loads((bmw_de / "mmm_diagnostics.json").read_text(encoding="utf-8"))
+    diag["champion_tier"] = "tier2_ridge_adstock_hill"
+    diag["convergence_passed"] = False
+    (bmw_de / "mmm_diagnostics.json").write_text(json.dumps(diag), encoding="utf-8")
+    (bmw_de / "mmm_diagnostics_proxy.json").write_text(json.dumps(diag), encoding="utf-8")
+
+    auto_proxy = run_mmm_what_if_simulation(brand_id="BMW", country="Germany", panel_type="auto")
+    assert auto_proxy["panel_type"] == "google_trends_proxy"
+    assert auto_proxy["has_conversions_panel"] is False
+    assert auto_proxy["dataset_mode"] == "real_public"
+    assert auto_proxy["champion_tier"] == "tier2_ridge_adstock_hill"
+    assert "own_spend_display_usd" not in auto_proxy["active_channels"]
+    assert len(auto_proxy["active_channels"]) == 3
+
+    ov = get_portal_overview(country="Germany", brand_id="BMW")
+    assert ov["has_conversions_panel"] is False
+    assert ov["dataset_mode"] == "real_public"
+    assert ov["champion_tier"] == "tier2_ridge_adstock_hill"
+    assert ov["mmm_highlight"]["champion_tier"] == "tier2_ridge_adstock_hill"
+    assert "own_spend_display_usd" not in ov["active_channels"]
